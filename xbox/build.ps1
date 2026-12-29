@@ -20,7 +20,13 @@ $opt = if ($Debug) { @('/Od','/D_DEBUG','/MTd') } else { @('/Ox','/DNDEBUG','/MT
 $lib = if ($Debug) { 'd3dx9d.lib','d3d9d.lib','xgraphicsd.lib','xapilibd.lib','xaudiod2.lib','xmcored.lib' } else { 'd3dx9.lib','d3d9.lib','xgraphics.lib','xapilib.lib','xaudio2.lib','xmcore.lib' }
 Run 'cl.exe' (@('/nologo','/c','/W3','/WX','/Zi','/GR-','/D_XBOX','/DXBOX','/fp:fast',"/I$out","/Fo$out\main.obj","/Fd$out\jupiter.pdb") + $opt + @(($Define -join ',') -split ',' | Where-Object { $_ } | ForEach-Object { "/D$_" }) + (Join-Path $here 'src\main.cpp'))
 $lib += if ($Debug) { 'xavd.lib','xhttpd.lib','xauthd.lib','xonlined.lib' } else { 'xav.lib','xhttp.lib','xauth.lib','xonline.lib' }
-Run 'link.exe' (@('/nologo','/DEBUG','/OPT:REF','/OPT:ICF','/XEX:NO',"/OUT:$out\jupiter.exe","/PDB:$out\jupiter.pdb",'/PDBALTPATH:jupiter.pdb',"/MAP:$out\jupiter.map","$out\main.obj") + $lib + 'xboxkrnl.lib')
+# The film player's functions that choose decoders and open files get other names in a copy of their object, so that the player calls ours: see src\media_supply.h and media_reader.h
+if (-not (Test-Path "$out\xmflookup.obj") -or (Get-Item "$out\xmflookup.obj").LastWriteTime -lt (Get-Item $PSCommandPath).LastWriteTime) {
+  $xav = Join-Path $x 'lib\xbox\xav.lib'; $part = (& (Join-Path $bin 'link.exe') /lib /nologo /list $xav) -match '\\xmflookup\.obj$' | Select-Object -First 1; if (-not $part) { throw 'xav.lib is another version' }
+  Run 'link.exe' @('/lib', '/nologo', "/extract:$part", "/out:$out\xmflookup.tmp", $xav); $latin = [Text.Encoding]::GetEncoding(28591); $t = $latin.GetString([IO.File]::ReadAllBytes("$out\xmflookup.tmp")); $n = $t.Replace('?XmfCreateDecoder@@YAJABU_GUID@@0', '?XmfCreateDecodeX@@YAJABU_GUID@@0').Replace('?XmfCreateMediaSource@@YAJPAUIMFByteStream', '?XmfCreateMediaSourcX@@YAJPAUIMFByteStream')
+  if ($n -ceq $t) { throw 'xav.lib is another version' }; [IO.File]::WriteAllBytes("$out\xmflookup.obj", $latin.GetBytes($n)); Remove-Item "$out\xmflookup.tmp"
+}
+Run 'link.exe' (@('/nologo','/DEBUG','/OPT:REF','/OPT:ICF','/XEX:NO',"/OUT:$out\jupiter.exe","/PDB:$out\jupiter.pdb",'/PDBALTPATH:jupiter.pdb',"/MAP:$out\jupiter.map","$out\main.obj", "$out\xmflookup.obj") + $lib + 'xboxkrnl.lib')
 Run 'imagexex.exe' @('/nologo','/TITLEID:0xFFFE07D1','/WORKSPACE:0x100000',"/OUT:$out\jupiter.xex","$out\jupiter.exe")
 Copy-Item -Recurse -Force (Join-Path $here "media") $out
 Get-Item "$out\jupiter.xex" | Select-Object Name, Length

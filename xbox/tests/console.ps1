@@ -22,7 +22,7 @@ try {
     Start-Sleep -Milliseconds 400; $x = try { $f = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite'); $r = New-Object IO.StreamReader $f; $r.ReadToEnd(); $r.Close() } catch { '' }
     if ($began -lt 0 -and $x -match 'EDRAM tiles') { $began = $t.Elapsed.TotalSeconds }; if ($began -ge 0 -and $t.Elapsed.TotalSeconds - $began -gt $Seconds) { break }; if ($Until -and $x -match $Until) { Start-Sleep 1; break }
   }
-  if (-not $p.HasExited) { $p.Kill(); $p.WaitForExit() }
+  if (-not $p.HasExited) { & $Watch stop; if (-not $p.WaitForExit(8000)) { Write-Host 'watch.exe does not end; leave it alone, do not kill it' } }
   Open-Monitor; if ($Shots) { New-Item -ItemType Directory -Force "$root\build\shots" | Out-Null }
   for ($i = 0; $i -lt $Shots; $i++) { $b = "$root\build\shots\$Name$i.bin"; if (Get-File "$base\shot$i.bin" $b) { & node "$root\tools\shot.mjs" $b "$root\build\shots\$Name$i.png"; Remove-Item $b; "picture build\shots\$Name$i.png" } else { "no picture $i" } }
   [void](Send-Command "delete name=`"$title`""); $script:tcp.Close()

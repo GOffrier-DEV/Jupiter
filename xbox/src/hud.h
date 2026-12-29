@@ -69,7 +69,7 @@ static DWORD mix(DWORD a, DWORD b, float k)
     DWORD r = 0; for (int i = 0; i < 24; i += 8) { const float x = (float)(a >> i & 255), y = (float)(b >> i & 255); r |= (DWORD)(x + (y - x) * k + .5f) << i; } return r;
 }
 static DWORD shade(DWORD rgb, float a) { return rgb | (DWORD)(sat(a * dim) * 255 + .5f) << 24; }
-static void put(float x, float y, float u, float v, DWORD col, float gain, float bias) { out->x = x + ox; out->y = y + oy; out->u = u; out->v = v; out->col = col; out->gain = gain; out->bias = bias; out++; }   // sequential writes only
+static void put(float x, float y, float u, float v, DWORD col, float gain, float bias) { out->x = x + ox; out->y = y + oy; out->u = u; out->v = v; out->col = col; out->gain = bias == .5f ? gain * outH / H : gain; out->bias = bias; out++; }   // more pixels, sharper edges; sequential writes only
 static bool room() { if (used + 4 > MAX_VERTS) return false; used += 4; return true; }
 
 static int slot(char c) { const BYTE b = (BYTE)c; return b < 32 ? '?' - 32 : b - 32; }
@@ -482,7 +482,7 @@ static void update(const Frame& f)
 static void draw(const Frame&)                                                           // after post::render, into the 10-bit target
 {
     if (!drawn) return;
-    dev->SetRenderState(D3DRS_ZENABLE, FALSE); dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE); dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE); dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+    dev->SetRenderState(D3DRS_ZENABLE, FALSE); dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE); dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE); dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE); dev->SetRenderState(D3DRS_HALFPIXELOFFSET, TRUE);
     dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE); dev->SetRenderState(D3DRS_HIGHPRECISIONBLENDENABLE, TRUE); dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA); dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA); dev->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
     dev->SetVertexDeclaration(decl); stream.bind(0); dev->SetVertexShader(vs); dev->SetPixelShader(ps); dev->SetTexture(0, atlas); dev->SetTexture(1, sheet);
     for (int i = 0; i < 2; i++)
@@ -499,6 +499,6 @@ static void draw(const Frame&)                                                  
     }
 #endif
     dev->DrawPrimitive(D3DPT_QUADLIST, 0, drawn / 4);
-    dev->SetTexture(0, NULL); dev->SetTexture(1, NULL); dev->SetStreamSource(0, NULL, 0, 0); dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    dev->SetRenderState(D3DRS_HALFPIXELOFFSET, FALSE); dev->SetTexture(0, NULL); dev->SetTexture(1, NULL); dev->SetStreamSource(0, NULL, 0, 0); dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
 }
 }

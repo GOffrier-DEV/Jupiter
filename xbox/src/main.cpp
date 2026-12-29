@@ -6,6 +6,22 @@
 #include <stdio.h>
 #include "scene.h"
 
+// Debug text, one thread at a time: two that print in the same moment can lock up the console's debug monitor, and with it both threads for good. Every message of Jupiter goes through here
+// Only test builds talk, and any build with a file debug.txt next to it: with a debugger that was cut off, the console waits at every message
+static volatile LONG printing; static int talks = -1; static void debugText(const char* t)
+{
+    if (talks < 0)
+#if defined TEST_TAB || defined TEST_PAD || defined TEST_DECODE || defined TEST_READS || defined TEST_PLAYER || defined TEST_PLUGINS || defined TEST_MEDIA || defined TEST_BENCH || defined TEST_SHOTS || defined TEST_TOUR || defined TEST_PROFILE || defined TEST_SYSTEM || defined TEST_DUMP
+        talks = 1;
+#else
+        talks = GetFileAttributesA("game:\\debug.txt") != 0xFFFFFFFF;
+#endif
+    if (!talks) return; while (InterlockedCompareExchange(&printing, 1, 0)) Sleep(1); __lwsync(); (OutputDebugStringA)(t); __lwsync(); InterlockedExchange(&printing, 0);
+}
+#define OutputDebugStringA(t) debugText(t)
+
+#include "size.h"
+static int outW = 1280, outH = 720;       // the finished picture, in the resolution the console is set to: see size.h. The interface, films and pictures are drawn at this size, in coordinates of 1280x720; the scene stays 1280x720 (at 1920x1080 it would take about 20 ms) and is scaled by the last pass of post.h
 enum { W = 1280, H = 720, TILE_H = 384 };   // tile edges must fall on 32-line boundaries
 static const float kNear = .01f;
 
@@ -48,7 +64,10 @@ static D3DPRESENT_PARAMETERS pp;
 static void createDevice()
 {
     ZeroMemory(&pp, sizeof pp);
-    pp.BackBufferWidth = W; pp.BackBufferHeight = H; pp.BackBufferCount = 1;
+    { XVIDEO_MODE m; XGetVideoMode(&m); unsigned w = m.dwDisplayWidth, h = m.dwDisplayHeight; bool wide = m.fIsWideScreen != 0;
+      HANDLE f = CreateFileA("game:\\size.txt", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL); if (f != INVALID_HANDLE_VALUE) { char t[32]; DWORD n = 0; ReadFile(f, t, sizeof t - 1, &n, NULL); t[n] = 0; CloseHandle(f); unsigned a = 0, b = 0; if (sscanf_s(t, "%ux%u", &a, &b) == 2) { w = a; h = b; wide = strchr(t, 'w') != NULL; } }   // to try a mode without changing the console: a file size.txt with "640x480" or "640x480w" (wide) next to jupiter.xex
+      pictureSize(w, h, wide, outW, outH); }
+    pp.BackBufferWidth = outW; pp.BackBufferHeight = outH; pp.BackBufferCount = 1;
     pp.SwapEffect = D3DSWAPEFFECT_DISCARD; pp.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
     pp.DisableAutoBackBuffer = TRUE; pp.DisableAutoFrontBuffer = TRUE; pp.EnableAutoDepthStencil = FALSE;
     pp.FrontBufferFormat = D3DFMT_LE_X2R10G10B10;
@@ -67,9 +86,9 @@ static void createDevice()
     sp.Base = color; sp.HierarchicalZBase = 0; sp.HiZFunc = D3DHIZFUNC_GREATER_EQUAL;   // reversed Z keeps Hi-Z working
     CHECK(dev->CreateDepthStencilSurface(W, TILE_H, D3DFMT_D24FS8, D3DMULTISAMPLE_2_SAMPLES, 0, FALSE, &depthRT, &sp));
     ZeroMemory(&sp, sizeof sp);
-    CHECK(dev->CreateRenderTarget(W, H, D3DFMT_A2B10G10R10, D3DMULTISAMPLE_NONE, 0, FALSE, &postRT, &sp));
+    CHECK(dev->CreateRenderTarget(outW, outH, D3DFMT_A2B10G10R10, D3DMULTISAMPLE_NONE, 0, FALSE, &postRT, &sp));
     CHECK(dev->CreateTexture(W, H, 1, 0, D3DFMT_A16B16G16R16F, 0, &scene, NULL));
-    for (int i = 0; i < 3; i++) CHECK(dev->CreateTexture(W, H, 1, 0, D3DFMT_LE_X2R10G10B10, 0, &front[i], NULL));
+    for (int i = 0; i < 3; i++) CHECK(dev->CreateTexture(outW, outH, 1, 0, D3DFMT_LE_X2R10G10B10, 0, &front[i], NULL));
     dev->SetSwapMode(TRUE); dev->SetSwapCallback(onSwap);
 }
 
@@ -132,9 +151,9 @@ static void bench(Director& d, float gpuMs, float cpuMs)
 
 static void savePicture(D3DTexture* pic, int k)                                          // test builds: the finished picture to game:\shotN.bin, see tools/shot.mjs
 {
-    dev->BlockUntilIdle(); D3DLOCKED_RECT r; pic->LockRect(0, &r, NULL, D3DLOCK_READONLY); BYTE* b = (BYTE*)XPhysicalAlloc(W * H * 4, MAXULONG_PTR, 0, PAGE_READWRITE);
-    XGUntileTextureLevel(W, H, 0, XGGetGpuFormat(D3DFMT_LE_X2R10G10B10), 0, b, W * 4, NULL, r.pBits, NULL); pic->UnlockRect(0);
-    char s[64]; sprintf_s(s, "game:\\shot%d.bin", k); HANDLE h = CreateFileA(s, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); DWORD got = 0; if (h != INVALID_HANDLE_VALUE) { WriteFile(h, b, W * H * 4, &got, NULL); CloseHandle(h); } XPhysicalFree(b);
+    dev->BlockUntilIdle(); D3DLOCKED_RECT r; pic->LockRect(0, &r, NULL, D3DLOCK_READONLY); BYTE* b = (BYTE*)XPhysicalAlloc(outW * outH * 4, MAXULONG_PTR, 0, PAGE_READWRITE);
+    XGUntileTextureLevel(outW, outH, 0, XGGetGpuFormat(D3DFMT_LE_X2R10G10B10), 0, b, outW * 4, NULL, r.pBits, NULL); pic->UnlockRect(0);
+    char s[64]; sprintf_s(s, "game:\\shot%d.bin", k); HANDLE h = CreateFileA(s, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); DWORD got = 0; if (h != INVALID_HANDLE_VALUE) { WriteFile(h, b, outW * outH * 4, &got, NULL); CloseHandle(h); } XPhysicalFree(b);
     sprintf_s(s, "SHOT %d %u bytes\n", k, got); OutputDebugStringA(s);
 }
 
@@ -169,28 +188,29 @@ static void renderScene(const Frame& f)
 static volatile LONG leaveAsked;
 static void leaveAll()                                                                  // on the worker, before another program starts or the console goes off
 {
-    homebrew::stop(); InterlockedExchange(&leaveAsked, 1); for (int i = 0; leaveAsked && i < 400; i++) Sleep(10);   // films and pictures must be closed by the thread that draws them
+    plugins::leaving(); homebrew::stop(); InterlockedExchange(&leaveAsked, 1); for (int i = 0; leaveAsked && i < 400; i++) Sleep(10);   // films and pictures must be closed by the thread that draws them
 }
 
+extern "C" volatile LONG jupiterFrames[4] = { 0, 0, 0, 0 };                                // drawn, refreshes missed, height of the picture, a film runs: public, so that tests can read them from outside through the map file
 void __cdecl main()
 {
-    settings::load(); createDevice(); loadAssets(assets);
+    moment("main"); settings::load(); moment("settings"); createDevice(); moment("device"); loadAssets(assets);
     { char s[96]; sprintf_s(s, "assets on the GPU: %.2f MB, %u ships\n", assets.bytes / 1048576.0f, assets.ships); OutputDebugStringA(s); }
-#define LOAD(m) { const DWORD t = GetTickCount(); m::load(); char s[64]; sprintf_s(s, "load " #m " %u ms\n", GetTickCount() - t); OutputDebugStringA(s); }
+#define LOAD(m) { const DWORD t = GetTickCount(); moment("> " #m); m::load(); char s[64]; sprintf_s(s, "load " #m " %u ms\n", GetTickCount() - t); OutputDebugStringA(s); }
     LOAD(ships); LOAD(planets); LOAD(sky); LOAD(debris); LOAD(fx); LOAD(events); LOAD(post);
     shell::tabs[0] = &tab_games::tab; shell::tabs[1] = &tab_homebrew::tab; shell::tabs[2] = &tab_media::tab; shell::tabs[3] = &tab_profile::tab; shell::tabs[4] = &tab_system::tab;
-    shell::onLeave = leaveAll; media::load(&pp); LOAD(shell); LOAD(hud); LOAD(sound);
+    plugins::mfParts = &media_supply::parts; plugins::wrap(); shell::onLeave = leaveAll; media::load(&pp); LOAD(shell); LOAD(hud); LOAD(sound); if (sound::on) media_decoded::engine = sound::engine;
     static Director d; d.init(); d.tab = settings::now.tab;
 #ifdef TEST_TAB                                                                        // test builds only: tests/xenia.ps1
     d.tab = TEST_TAB;
 #endif
-    LARGE_INTEGER freq, last, now; QueryPerformanceFrequency(&freq); QueryPerformanceCounter(&last);
+    moment("loop"); LARGE_INTEGER freq, last, now; QueryPerformanceFrequency(&freq); QueryPerformanceCounter(&last);
     WORD was = 0; UINT frame = 0; LONG lastMissed = 0; XVIDEO_MODE vm; XGetVideoMode(&vm); const float refresh = vm.RefreshRate > 40 ? vm.RefreshRate : 60; UINT drops = 0; float worst = 0;
     float cpuMs = 0; static WORD scripted;
     for (;;)
     {
         QueryPerformanceCounter(&now); last = now;
-        const LONG late = missed - lastMissed; lastMissed += late; const bool dropped = frame > 60 && late > 0; if (dropped) drops += late;
+        const LONG late = missed - lastMissed; lastMissed += late; const bool dropped = frame > 60 && late > 0; if (dropped) drops += late; jupiterFrames[0] = frame; jupiterFrames[1] = drops; jupiterFrames[2] = outH; jupiterFrames[3] = sys::resting;
         float dt = (1 + late) / refresh; if (dt > .1f) dt = .1f;                       // time follows the refreshes shown, not when the CPU happened to run
         WORD b = 0; SHORT lx = 0, ly = 0; BYTE lt = 0, rt = 0;
         for (DWORD i = 0; i < XUSER_MAX_COUNT; i++) { XINPUT_STATE s; if (XInputGetState(i, &s) != ERROR_SUCCESS) continue; b |= s.Gamepad.wButtons; if (abs(s.Gamepad.sThumbLX) > abs(lx)) lx = s.Gamepad.sThumbLX; if (abs(s.Gamepad.sThumbLY) > abs(ly)) ly = s.Gamepad.sThumbLY; lt = max(lt, s.Gamepad.bLeftTrigger); rt = max(rt, s.Gamepad.bRightTrigger); }
@@ -236,14 +256,14 @@ void __cdecl main()
         dev->InsertCallback(D3DCALLBACK_IMMEDIATE, onGpu, 1);
         }
         LARGE_INTEGER end; QueryPerformanceCounter(&end); cpuMs = (float)(end.QuadPart - now.QuadPart) * 1000 / freq.QuadPart;
-        D3DSWAP_STATUS q; for (dev->QuerySwapStatus(&q); q.EnqueuedCount + 1 >= 3; dev->QuerySwapStatus(&q)) Sleep(0);   // wait for a picture that is no longer on screen
+        D3DSWAP_STATUS q; for (dev->QuerySwapStatus(&q); q.EnqueuedCount + 1 >= 3; dev->QuerySwapStatus(&q)) Sleep(sys::resting ? 1 : 0);   // wait for a picture that is no longer on screen
         dev->Resolve(D3DRESOLVE_RENDERTARGET0, NULL, front[frame % 3], NULL, 0, 0, NULL, 0, 0, NULL);
 #ifdef TEST_SHOTS
         shots(d, front[frame % 3]); stats = false;
 #endif
         media::present();
         if (snap) { static int n; savePicture(front[frame % 3], n++); }
-        dev->Swap(front[frame % 3], NULL);
+        dev->Swap(front[frame % 3], NULL); if (!frame) moment("picture");
         if (++frame % 300 == 0) { char s[128]; sprintf_s(s, "frame %u  gpu %.2f ms  worst %.2f ms  cpu %.2f ms  drops %u\n", frame, gpuMs, worst, cpuMs, drops); OutputDebugStringA(s); worst = 0; }
     }
 }

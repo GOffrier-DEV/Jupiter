@@ -12,6 +12,7 @@
 #include "post_blur_ps.h"
 #include "post_wide_ps.h"
 #include "post_mix_ps.h"
+#include "post_size_ps.h"
 #include "post_jump_ps.h"
 #include "post_streak_ps.h"
 #include "post_air_ps.h"
@@ -39,7 +40,7 @@ static const float kExposure[WORLDS] = { 1.20f, 1.35f, 1.40f, 1.40f, 1.42f };
 static D3DVertexShader* vs; static D3DPixelShader *ps, *psDown, *psBlur, *psWide, *psMix;
 static D3DSurface* bloomRT; static D3DTexture *wide[2][3], *grain; static D3DVolumeTexture* grade;   // wide[0] = half-done passes, wide[1] = results
 enum { AIR = 1, STREAK = 2, IRIS = 4, SMEAR = 8 }; static UINT parts = 15;                // switched off one by one by the benchmark
-static D3DPixelShader *psJump, *psStreak, *psAir, *psSmear, *psMeter, *psIris; static D3DSurface* smearRT; static D3DVolumeTexture* dust;
+static D3DPixelShader *psJump, *psStreak, *psAir, *psSmear, *psMeter, *psIris, *psSize; static D3DSurface* flatRT; static D3DTexture* flat; static D3DSurface* smearRT; static D3DVolumeTexture* dust;
 static D3DTexture *depth, *smear, *air[2], *streak[2], *meter, *iris[2];
 static D3DTexture *bright, sceneView; static float exposure; static bool irisReady; static UINT grainSize;
 
@@ -63,7 +64,7 @@ static void load()
 {
     CHECK(dev->CreateVertexShader(g_post_vs, &vs)); CHECK(dev->CreatePixelShader(g_post_ps, &ps)); CHECK(dev->CreatePixelShader(g_post_down_ps, &psDown));
     CHECK(dev->CreatePixelShader(g_post_blur_ps, &psBlur)); CHECK(dev->CreatePixelShader(g_post_wide_ps, &psWide)); CHECK(dev->CreatePixelShader(g_post_mix_ps, &psMix));
-    D3DSURFACE_PARAMETERS sp; ZeroMemory(&sp, sizeof sp); sp.Base = XGSurfaceSize(W, H, D3DFMT_A2B10G10R10, D3DMULTISAMPLE_NONE);
+    D3DSURFACE_PARAMETERS sp; ZeroMemory(&sp, sizeof sp); sp.Base = XGSurfaceSize(outW, outH, D3DFMT_A2B10G10R10, D3DMULTISAMPLE_NONE);
     if (sp.Base + XGSurfaceSize(BW, BH, D3DFMT_A16B16G16R16F, D3DMULTISAMPLE_NONE) > GPU_EDRAM_TILES) die("bloom does not fit EDRAM");
     CHECK(dev->CreateRenderTarget(BW, BH, D3DFMT_A16B16G16R16F, D3DMULTISAMPLE_NONE, 0, FALSE, &bloomRT, &sp));
     CHECK(dev->CreateTexture(BW, BH, 1, 0, D3DFMT_A16B16G16R16F_EXPAND, 0, &bright, NULL));   // the _EXPAND formats are the half floats that can be filtered
@@ -77,6 +78,7 @@ static void load()
     CHECK(dev->CreateTexture(32, 32, 1, 0, D3DFMT_A16B16G16R16F_EXPAND, 0, &meter, NULL));
     for (int i = 0; i < 2; i++) { CHECK(dev->CreateTexture(BW / 2, BH / 2, 1, 0, D3DFMT_A16B16G16R16F_EXPAND, 0, &air[i], NULL)); CHECK(dev->CreateTexture(BW / 2, BH / 2, 1, 0, D3DFMT_A16B16G16R16F_EXPAND, 0, &streak[i], NULL)); CHECK(dev->CreateTexture(32, 32, 1, 0, D3DFMT_A16B16G16R16F_EXPAND, 0, &iris[i], NULL)); }
     makeDust();
+    if (outW != W || outH != H) { ZeroMemory(&sp, sizeof sp); CHECK(dev->CreateRenderTarget(W, H, D3DFMT_A2B10G10R10, D3DMULTISAMPLE_NONE, 0, FALSE, &flatRT, &sp)); CHECK(dev->CreateTexture(W, H, 1, 0, D3DFMT_A2B10G10R10, 0, &flat, NULL)); CHECK(dev->CreatePixelShader(g_post_size_ps, &psSize)); }   // another size: finished at 1280x720 first, then scaled by a pass that reads 32 bits a pixel. Scaling the 64 bit scene inside the last pass made the dashboard miss refreshes at 1080p
 
     DWORD size; BYTE* file = readFile("game:\\media\\grade.bin", size); const DWORD* h = (const DWORD*)file; const UINT n = h[1], bytes = n * n * n * 8; grainSize = h[3];
     if (h[0] != 'GRD1' || n != 32 || POST_TABLE >= h[2] || size != 16 + h[2] * bytes + grainSize * grainSize * 4) die("grade.bin layout");
@@ -208,12 +210,12 @@ static void render(const Frame& f, float gpuMs, bool dropped, bool stats)
         bind(4, smear, D3DTEXF_LINEAR, D3DTADDRESS_CLAMP);
     }
 
-    dev->SetRenderTarget(0, postRT);
+    dev->SetRenderTarget(0, flatRT ? flatRT : postRT);
     const UINT r = (UINT)(f.time * 24) * 2654435761u;                                   // new grain 24 times a second, moved by whole texels
     float g[4] = { (float)(r >> 24) / grainSize, (float)(r >> 12 & 255) / grainSize, (float)W / grainSize, (float)H / grainSize }; dev->SetPixelShaderConstantF(0, g, 1);
     bind(0, scene, D3DTEXF_POINT, D3DTADDRESS_CLAMP); bind(1, bright, D3DTEXF_LINEAR, D3DTADDRESS_CLAMP);
     bind(2, grade, D3DTEXF_LINEAR, D3DTADDRESS_CLAMP); bind(3, grain, D3DTEXF_POINT, D3DTADDRESS_WRAP);
-    pass(jumping ? psJump : ps, W, H, NULL);
+    pass(jumping ? psJump : ps, W, H, flat); if (flatRT) { dev->SetRenderTarget(0, postRT); bind(0, flat, D3DTEXF_LINEAR, D3DTADDRESS_CLAMP); pass(psSize, outW, outH, NULL); }
     for (int i = 0; i < 6; i++) dev->SetTexture(i, NULL);
     dev->SetRenderState(D3DRS_HALFPIXELOFFSET, FALSE);
     if (stats) bar(640, gpuMs / 16.667f, dropped ? 0xffff2010 : gpuMs > 14.5f ? 0xffffb020 : 0xff40c060);  // white tick = 16.67 ms

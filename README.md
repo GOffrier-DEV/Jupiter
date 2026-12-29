@@ -7,32 +7,46 @@ A dashboard for modded Xbox 360 consoles, set in the middle of a space war. Its 
 ![The Homebrew tab](docs/homebrew.jpg)
 ![Above the Media planet](docs/media.jpg)
 
-Everything is drawn live on the console in 720p with vertical sync at 60 Hz. The interface stays small so you can see the battle.
+Everything is drawn live on the console with vertical sync at 60 Hz. The interface, films and pictures have the resolution your console is set to, from 480p to 1080p; the battle itself is drawn in 720p. The interface stays small so you can see the battle.
 
 ## What it does
 
 - **Games:** recently played, the disc, all games, and one list per type (Xbox 360, Arcade, Indie, Devkit, original Xbox, Kinect, demos). Types you have no games for stay hidden.
 - **Homebrew:** a file manager, your homebrews and emulators, an FTP server, title updates, and starting any XEX
-- **Media:** films, music and pictures from the hard drive, USB drives and media servers on your network
+- **Media:** films, music and pictures from the hard drive, USB drives and media servers on your network. Y during a film shows "Stats for nerds"
 - **Profile:** achievements, friends, messages, party and recent players, through the console's own Xbox LIVE functions
 - **System:** temperatures, fan, storage, network, settings and power
+
+## A fast start with automatic sign-in
+
+If Jupiter is Dashlaunch's default program and the console signs your profile in automatically, the console stays on its splash screen until Xbox LIVE has answered: about 30 seconds. Dashlaunch's helper waits for that sign-in before it starts anything. Let Jupiter do it instead:
+
+1. In Jupiter, sign in and switch on **Profile > Sign in automatically**.
+2. In the console's own profile settings, switch its automatic sign-in off.
+
+The scene then appears right after the start-up animation, and your profile is signed in while you are already in it. Jupiter only does this within two minutes of switching the console on, so signing out and coming back from a game leaves you signed out. Other programs that the console starts by itself will find nobody signed in.
+
+## Plugins
+
+Plugins add pages, buttons and tools to Jupiter. Copy a plugin's folder into `plugins` next to `jupiter.xex`, and switch it on or off under Homebrew > Plugins. A plugin that crashes
+is switched off and Jupiter goes on. [Writing one](sdk/README.md) takes a few lines of C++.
 
 ## Install
 
 You need a console that runs unsigned programs (RGH, JTAG or a devkit). Jupiter is developed on system version 17559.
 
 1. Download the zip from the releases page.
-2. Copy the `Jupiter` folder to the console, for example into `HDD:\Homebrew`. Keep `media` next to `jupiter.xex`.
+2. Copy the `Jupiter` folder to the console, for example into `HDD:\Homebrew`. Keep `media` next to `jupiter.xex`. The FFmpeg plugin is already in its folder `plugins`; delete it there if you don't want it.
 3. Start `jupiter.xex` from your current dashboard.
 
 The FTP server is off until you turn it on. Jupiter makes up its password the first time, and shows it on the FTP page.
 
 ## Known limits
 
-- Films play through the console's own decoders: WMV, MPEG-2 and what the system's extra codecs add. AAC sound, MP3 inside MP4, PCM AVI, TS and MKV don't play yet.
-- WAV, FLAC and Opus music needs the [NXEfix](https://github.com/GOffrier-DEV/NXEFix) plugin.
-- The Plugins page lists files from a `plugins` folder next to `jupiter.xex`, but nothing loads them yet.
-- Not tested yet: signing in and out, sending messages, the avatar editor, USB drives, deleting games, and the power options.
+- Films play through the console's own player: WMV, MP4, M4V, MOV, AVI and MPG, with H.264, MPEG-4, MPEG-2 or VC-1 pictures. The FFmpeg plugin adds MKV and TS, AAC and PCM sound, and MP3 inside an MP4.
+- H.264 plays up to 1080p at 30 frames per second, High profile level 4.1, 8 bit. 10 bit H.264, HEVC, VP9 and AV1 pictures don't play. [Every format and limit](docs/CODECS.md).
+- Without a plugin, music means MP3 and WMA. The [FFmpeg plugin](plugins/ffmpeg/README.md) adds over 200 decoders, from FLAC and AAC to Vorbis and Opus.
+- Not tested yet: signing out, sending messages, the avatar editor, USB drives, deleting games, and the power options.
 
 ## Build
 
@@ -41,17 +55,19 @@ You need Windows, the Xbox 360 SDK (21256) with `XEDK` set, and nothing else for
 ```powershell
 cd xbox
 .\build.ps1                          # build\jupiter.xex and build\media
-.\release.ps1 -Version 1.1           # clean build and build\Jupiter-1.1.zip
+.\release.ps1 -Version 1.2           # clean build and build\Jupiter-1.2.zip, with the FFmpeg plugin if it has been built
 .\deploy.ps1 -Console <address>      # copies it to a console running XBDM
 ```
 
 The scripts also read the console's address from `xbox\console.txt`, which git ignores.
 
-The files in `xbox/media` are already made. The Node.js scripts in `xbox/tools` make most of them again. The PC tests, `xbox/tests/run.cmd`, `file.cmd` and `collide.cmd`, need Visual Studio 2022; `run.cmd` and `file.cmd` also need Node.js.
+The files in `xbox/media` are already made. The Node.js scripts in `xbox/tools` make most of them again. The PC tests, `xbox/tests/run.cmd`, `file.cmd`, `collide.cmd` and `size.cmd`, need Visual Studio 2022; `run.cmd` and `file.cmd` also need Node.js.
 
 | Folder | What is in it |
 |---|---|
 | `xbox` | The console version. [MODULES.md](xbox/MODULES.md) explains the parts and the hardware rules |
+| `sdk` | Write your own plugins: the [guide](sdk/README.md), the interface, build tools and two examples |
+| `plugins` | Plugins that belong to Jupiter: [FFmpeg](plugins/ffmpeg/README.md) |
 | `examples` | The browser prototypes it grew from. Open `examples/index.html` |
 
 ## Licence

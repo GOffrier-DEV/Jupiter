@@ -144,9 +144,9 @@ static void run()
     for (;;)
     {
         static bool more; WaitForSingleObject(bell, more ? 2 : 1000); const DWORD now = GetTickCount(); static DWORD last, seen[WORLDS];
-        if (now - last > 1000) { last = now; for (int t = 0; t < WORLDS; t++) if (tabs[t] && tabs[t]->stamp) { const DWORD v = tabs[t]->stamp(); if (v != seen[t]) { seen[t] = v; refresh(t); } } }
+        if (now - last > 1000) { last = now; for (int t = 0; t < WORLDS; t++) if (tabs[t] && tabs[t]->stamp && (!sys::resting || t == 2)) { const DWORD v = tabs[t]->stamp(); if (v != seen[t]) { seen[t] = v; refresh(t); } } }
         for (Job j; take(j);) { busy = 1; work_(j); if (work.on) progressEnd(); if (j.op == 1) acting = 0; busy = 0; }
-        more = false; for (int t = 0; t < WORLDS && !leaving && !waiting; t++) if (tabs[t] && tabs[t]->idle) more = tabs[t]->idle() || more;
+        more = false; for (int t = 0; t < WORLDS && !leaving && !waiting && !sys::resting; t++) if (tabs[t] && tabs[t]->idle) more = tabs[t]->idle() || more;
     }
 }
 static DWORD WINAPI worker(void*) { run(); return 0; }

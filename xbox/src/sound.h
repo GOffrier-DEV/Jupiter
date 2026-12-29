@@ -8,7 +8,8 @@ enum { BED, MOVE, TAB, SELECT, BACK, WHOOSH, LAND, RADIO, GROAN = RADIO + 3, CLI
 static const float kPeak = .60f;                                                         // the rush in WHOOSH is loudest this many seconds in
 struct Clip { DWORD offset, bytes, channels, samples; };
 static bool on; static const BYTE* data; static Clip clip[CLIPS]; static UINT speakers;
-static IXAudio2* engine; static IXAudio2MasteringVoice* master; static IXAudio2SourceVoice *bed, *voice[VOICES];
+static IXAudio2* engine; static IXAudio2MasteringVoice* out; static IXAudio2SubmixVoice* master;   // master: all sounds of the interface and the scene together, with the volume from the settings. The music of media_decoded.h goes to "out" directly
+static IXAudio2SourceVoice *bed, *voice[VOICES];
 
 static WAVEFORMATEX format(DWORD channels, DWORD rate)
 {
@@ -18,13 +19,13 @@ static WAVEFORMATEX format(DWORD channels, DWORD rate)
 static bool start()                                                                      // hardware threads 4 and 5 do the mixing, the game loop stays on 0
 {
     if (FAILED(XAudio2Create(&engine, 0, XAUDIO2_DEFAULT_PROCESSOR)) || !engine) { engine = NULL; return false; }
-    if (FAILED(engine->CreateMasteringVoice(&master))) return false;
-    XAUDIO2_VOICE_DETAILS vd; ZeroMemory(&vd, sizeof vd); master->GetVoiceDetails(&vd); speakers = vd.InputChannels; if (!speakers || speakers > 8) return false;
+    if (FAILED(engine->CreateMasteringVoice(&out))) return false;
+    XAUDIO2_VOICE_DETAILS vd; ZeroMemory(&vd, sizeof vd); out->GetVoiceDetails(&vd); speakers = vd.InputChannels; if (!speakers || speakers > 8) return false; if (FAILED(engine->CreateSubmixVoice(&master, speakers, vd.InputSampleRate))) return false; XAUDIO2_SEND_DESCRIPTOR sd = { 0, master }; XAUDIO2_VOICE_SENDS to = { 1, &sd };
     DWORD size; const BYTE* file = readFile("game:\\media\\sound.bin", size); const DWORD* h = (const DWORD*)file; if (h[0] != 0x534e4431 || h[1] != CLIPS) die("sound.bin layout");
     data = file; memcpy(clip, file + 16, sizeof clip); if (clip[CLIPS - 1].offset + clip[CLIPS - 1].bytes != size) die("sound.bin size");
     const WAVEFORMATEX stereo = format(2, h[2]), mono = format(1, h[2]);
-    if (FAILED(engine->CreateSourceVoice(&bed, &stereo))) return false;
-    for (int i = 0; i < VOICES; i++) if (FAILED(engine->CreateSourceVoice(&voice[i], &mono))) return false;   // all made here, none during play
+    if (FAILED(engine->CreateSourceVoice(&bed, &stereo, 0, 2.0f, NULL, &to))) return false;
+    for (int i = 0; i < VOICES; i++) if (FAILED(engine->CreateSourceVoice(&voice[i], &mono, 0, 2.0f, NULL, &to))) return false;   // all made here, none during play
     XAUDIO2_BUFFER b; ZeroMemory(&b, sizeof b); b.Flags = XAUDIO2_END_OF_STREAM; b.pAudioData = data + clip[BED].offset; b.AudioBytes = clip[BED].bytes; b.LoopCount = XAUDIO2_LOOP_INFINITE;
     bed->SetVolume(0); return SUCCEEDED(bed->SubmitSourceBuffer(&b)) && SUCCEEDED(bed->Start(0));
 }
@@ -51,10 +52,12 @@ static float rnd() { static unsigned r = 0x51f0a3u; r = r * 1664525u + 101390422
 static void update(const Frame& f)
 {
     if (!on) return;
+    { static float film; static bool stopped; film = sys::resting ? film + f.dt : 0; if (film > 1.5f != stopped) { stopped = !stopped; if (stopped) engine->StopEngine(); else engine->StartEngine(); } if (stopped) return; }   // the click that opened the film is heard to its end
     static int jumps, lastRadio, lastGroan; static float level, loud = 1, rush = -1, pitch = 1, wasT, radioIn = 14, groanIn = 24; const Flight& fl = f.dir->fl;
     { static float set = -1; const float to = settings::volume(); loud += (to - loud) * min(1.0f, f.dt * 4); if (fabsf(to - loud) < .002f) loud = to; if (loud != set) master->SetVolume(set = loud); }   // glides, so neither a step nor the user's music clicks
     { const float to = media::sounding() ? 0.0f : 1.0f; if (level != to) { level = level < to ? min(to, level + f.dt / 4) : max(to, level - f.dt); bed->SetVolume(.14f * level * level); } }
     if (hud::heard.move) play(MOVE, .30f, .97f + .06f * rnd()); if (hud::heard.select) play(SELECT, .26f); if (hud::heard.back) play(BACK, .26f); if (hud::heard.ask) play(SELECT, .20f, .80f);
+    ZeroMemory(&hud::heard, sizeof hud::heard);                                          // each is heard once: during a film or a picture the interface rests and does not clear them itself
 
     const float land = fl.kind == JUMP_SNAP ? .42f : .65f;
     if (f.dir->jumps != jumps)                                                           // time the rush so that it peaks on arrival, whatever kind of jump this is

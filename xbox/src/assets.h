@@ -10,13 +10,18 @@ struct Assets
     D3DVertexBuffer* vb; D3DIndexBuffer* ib; Mesh mesh[16]; UINT meshes; Ship* ship; UINT ships; UINT bytes;
 };
 
+// The start, for tests/start_read.mjs, which reads it from the console's memory: what happened when, in ms since the console was switched on. A file: when, opening, reading, its slowest 256 KB and which one that was, KB
+struct Moment { char name[12]; DWORD at, open, read, slowest, which, kb; }; extern "C" volatile LONG jupiterMoments = 0; extern "C" Moment jupiterStart[64] = { 0 };
+static Moment* moment(const char* name) { const LONG i = InterlockedIncrement(&jupiterMoments) - 1; static Moment none; if (i >= 64) return &none; Moment& m = jupiterStart[i]; const char* s = strrchr(name, '\\'); strncpy_s(m.name, s ? s + 1 : name, _TRUNCATE); m.at = GetTickCount(); return &m; }
 static BYTE* readFile(const char* path, DWORD& size)
 {
+    Moment& m = *moment(path);
     HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
     if (f == INVALID_HANDLE_VALUE) die(path);
     size = GetFileSize(f, NULL); BYTE* p = (BYTE*)XPhysicalAlloc(size, MAXULONG_PTR, 0, PAGE_READWRITE); DWORD got = 0;
-    if (!p || !ReadFile(f, p, size, &got, NULL) || got != size) die(path);
-    CloseHandle(f); return p;
+    if (!p) die(path); m.open = GetTickCount() - m.at; m.kb = size >> 10; const DWORD t = GetTickCount();
+    for (DWORD at = 0; at < size; at += got) { const DWORD t0 = GetTickCount(), n = min(size - at, 256u << 10); if (!ReadFile(f, p + at, n, &got, NULL) || got != n) die(path); const DWORD d = GetTickCount() - t0; if (d > m.slowest) { m.slowest = d; m.which = at >> 18; } }
+    m.read = GetTickCount() - t; CloseHandle(f); return p;
 }
 
 // One allocation holding the base level followed by the mips, tiled level by level (the SDK's SimpleTexture layout).

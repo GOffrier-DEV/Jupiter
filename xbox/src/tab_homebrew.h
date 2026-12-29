@@ -11,6 +11,7 @@
 #include "homebrew_ftp.h"
 #include "homebrew_ftp_page.h"
 #include "homebrew_apps.h"
+#include "plugins.h"
 namespace homebrew
 {
 static void stop() { ftp::stop(); }                                                      // call before anything is launched or the console is turned off
@@ -27,7 +28,7 @@ static shell::Result startPackage(const void* content, const char* name) { retur
 namespace tab_homebrew
 {
 using namespace homebrew;
-enum { APPS = 1, PLUGINS, FTP, UPDATES };
+enum { APPS = 1, PLUGINS, FTP, UPDATES, PLUGIN };
 static void load()
 {
     mount(); loadPlugins();
@@ -43,13 +44,14 @@ static void fill(shell::Page& p)
     case MANAGE: fillFolder(p); return;
     case MANAGE_ITEM: fillItem(p); return;
     case APPS: fillApps(p); return;
-    case PLUGINS: fillPlugins(p); return;
+    case PLUGINS: plugins::fillList(p, PLUGIN); return;
+    case PLUGIN: plugins::fillOne(p); return;
     case FTP: ftp::fill(p); return;
     case UPDATES: fillUpdates(p); return;
     }
     strcpy_s(p.title, "Homebrew"); strcpy_s(p.a, "Open"); ULONGLONG f, n; if (space("Hdd:\\", f, n)) { sizeText(t, sizeof t - 8, f); strcat_s(t, " free"); } else strcpy_s(t, "Drives and folders");
     shell::Row* r = p.add("File manager", "%s", t); r->id = MANAGE; r = p.add("Homebrews and Emulators", appsKnown ? "%d found" : "Programs on your drives", appCount); r->id = APPS;
-    loadPlugins(); const int own = eachPlugin(NULL); r = p.add("Plugins", own ? "%d installed" : "None", own); r->id = PLUGINS;
+    loadPlugins(); const int own = plugins::count(false); r = p.add("Plugins", own ? "%d installed, %d on" : "None", own, plugins::count(true)); r->id = PLUGINS;
     if (ftp::g_on) ftp::addressText(t, sizeof t); else strcpy_s(t, "Off"); r = p.add("FTP server", "%s", t); r->id = FTP; r = p.add("Title updates"); r->id = UPDATES; if (updatesKnown) sprintf_s(r->detail, updateCount ? "%d installed" : "None", updateCount);
     r = p.add("Launch an XEX", "Browse"); r->id = PICK_FILE; r->data = filter(".xex"); for (int i = 0; i < p.count; i++) p.rows[i].flags = shell::PAGE;
 }
@@ -62,6 +64,7 @@ static shell::Result act(const shell::Page& p, int row, WORD button)
     case MANAGE: return actFolder(p, row, button);
     case MANAGE_ITEM: return actItem(p, row, button);
     case APPS: return actApps(p, row, button);
+    case PLUGIN: return plugins::actOne(p, row, button);
     case FTP: return ftp::act(p, row, button);
     case UPDATES: return actUpdates(p, row, button);
     }

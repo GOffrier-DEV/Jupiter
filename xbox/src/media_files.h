@@ -5,7 +5,7 @@ extern "C" { struct MediaString { USHORT Length, MaximumLength; PCHAR Buffer; };
 namespace media_files
 {
 enum { FILM = 1, SONG = 2, PICTURE = 4, ALL = 7, MAX_FOLDERS = 48, MAX_MARKS = 64, DRIVES = 4 };
-#ifdef TEST_MEDIA
+#if defined TEST_MEDIA || defined TEST_PLAYER
 #define MEDIA_HOME "game:\\testdata\\"
 #else
 #define MEDIA_HOME "game:\\"
@@ -33,7 +33,7 @@ static int kindOf(const char* name)
 {
     static const struct { const char* e; int k; } t[] = { { "wmv", FILM }, { "asf", FILM }, { "mp4", FILM }, { "m4v", FILM }, { "mov", FILM }, { "avi", FILM }, { "divx", FILM }, { "xvid", FILM }, { "mkv", FILM }, { "mpg", FILM }, { "mpeg", FILM }, { "ts", FILM }, { "vob", FILM },
         { "mp3", SONG }, { "wma", SONG }, { "wav", SONG }, { "flac", SONG }, { "opus", SONG }, { "jpg", PICTURE }, { "jpeg", PICTURE }, { "png", PICTURE }, { "bmp", PICTURE } };
-    const char* d = dot(name); if (name[0] == '.' && name[1] == '_') return 0; for (int i = 0; i < sizeof t / sizeof *t; i++) if (!_stricmp(d, t[i].e)) return t[i].k; return 0;   // "._name" is what a Mac leaves on sticks
+    const char* d = dot(name); if (name[0] == '.' && name[1] == '_') return 0; for (int i = 0; i < sizeof t / sizeof *t; i++) if (!_stricmp(d, t[i].e)) return t[i].k; return plugins::decodes(name) ? SONG : 0;   // "._name" is what a Mac leaves on sticks
 }
 static void sizeText(char* to, int cap, ULONGLONG b) { if (b >= 1ull << 30) _snprintf_s(to, cap, _TRUNCATE, "%.1f GB", b / 1073741824.0); else if (b >= 1 << 20) _snprintf_s(to, cap, _TRUNCATE, "%u MB", (UINT)(b >> 20)); else _snprintf_s(to, cap, _TRUNCATE, "%u KB", (UINT)(b >> 10)); }
 static void timeText(char* to, int cap, DWORD s) { if (s >= 3600) _snprintf_s(to, cap, _TRUNCATE, "%u:%02u:%02u", s / 3600, s / 60 % 60, s % 60); else _snprintf_s(to, cap, _TRUNCATE, "%u:%02u", s / 60, s % 60); }
@@ -126,10 +126,16 @@ static void other(Input& in, Song& s)                                           
 {
     media_tags::McIo io = { &in, tagRead, tagSeek, s.size }; media_tags::Tags t; if (!media_tags::ReadTags(&io, t)) return; sys::narrow(s.title, 40, (WCHAR*)t.title); sys::narrow(s.artist, 40, (WCHAR*)(t.albumArtist[0] ? t.albumArtist : t.artist)); sys::narrow(s.album, 40, (WCHAR*)t.album); s.track = t.track + (t.disc > 1 ? t.disc * 1000 : 0); s.ms = t.ms;
 }
-static void readTags(Song& s)
+static bool byPlugin(Song& s)                                                              // false: not a song it can play
 {
-    Input in; if (in.open(s.path)) { const char* e = dot(s.path); if (!_stricmp(e, "wma")) wma(in, s); else if (!_stricmp(e, "mp3")) mp3(in, s); else other(in, s); } in.close(); if (!s.title[0]) stem(s.title, 40, s.path);
-    if (!s.album[0]) { char d[260]; parent(d, 260, s.path); const char* l = leaf(d); if (!strchr(l, ':')) strncpy_s(s.album, l, _TRUNCATE); }
+    static plugins::Sound a; if (!plugins::soundOpen(s.path, a)) return false; strncpy_s(s.title, a.about.title, _TRUNCATE); strncpy_s(s.artist, a.about.artist, _TRUNCATE); strncpy_s(s.album, a.about.album, _TRUNCATE); s.track = max(0, a.about.track) + (a.about.disc > 1 ? a.about.disc * 1000 : 0); s.ms = a.about.ms; plugins::soundClose(a); return true;
+}
+static bool known(const char* e) { return !_stricmp(e, "mp3") || !_stricmp(e, "wma") || !_stricmp(e, "wav") || !_stricmp(e, "flac") || !_stricmp(e, "opus"); }   // formats Jupiter reads the tags of itself
+static bool readTags(Song& s)                                                             // false: only looks like a song
+{
+    if (!known(dot(s.path)) && !byPlugin(s)) return false;
+    Input in; if (known(dot(s.path)) && in.open(s.path)) { const char* e = dot(s.path); if (!_stricmp(e, "wma")) wma(in, s); else if (!_stricmp(e, "mp3")) mp3(in, s); else other(in, s); } in.close(); if (!s.title[0]) stem(s.title, 40, s.path);
+    if (!s.album[0]) { char d[260]; parent(d, 260, s.path); const char* l = leaf(d); if (!strchr(l, ':')) strncpy_s(s.album, l, _TRUNCATE); } return true;
 }
 
 // ---- looking through folders
@@ -142,14 +148,14 @@ static void walk(Library& l, const Library* old, const char* dir, int kinds, int
     char p[260]; if (!join(p, dir, "*")) return; WIN32_FIND_DATAA d; HANDLE h = FindFirstFileA(p, &d); if (h == INVALID_HANDLE_VALUE) return; walked++; int album = -1; List<Album> sub; memset(&sub, 0, sizeof sub);
     do
     {
-        if (stopScan) break; if (GetTickCount() - published > 1500) publish(l, false); if (!strcmp(d.cFileName, ".") || !strcmp(d.cFileName, "..")) continue; if (!join(p, dir, d.cFileName)) continue;
+        sys::rest(); if (stopScan) break; if (GetTickCount() - published > 1500) publish(l, false); if (!strcmp(d.cFileName, ".") || !strcmp(d.cFileName, "..")) continue; if (!join(p, dir, d.cFileName)) continue;
         if (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { if (!skipDir(d.cFileName)) { Album* a = sub.add(); if (a) strcpy_s(a->path, p); } continue; }
         const int k = kindOf(d.cFileName) & kinds; if (!k) { if (!_stricmp(d.cFileName, "default.xex")) { sub.clear(); break; } continue; }   // a game or a program: leave its files alone
         if (k == FILM && d.nFileSizeLow + d.nFileSizeHigh && l.films.n < 4000) { Film* f = l.films.add(); if (f) { strcpy_s(f->path, p); f->size = (ULONGLONG)d.nFileSizeHigh << 32 | d.nFileSizeLow; } }
         if (k == SONG && l.songs.n < 8000)
         {
             Song* s = l.songs.add(); if (!s) continue; strcpy_s(s->path, p); s->size = d.nFileSizeLow; const Song* was = NULL; if (old) { const int c = old->songs.n; for (int i = 0, j = min(l.songs.n - 1, max(0, c - 1)); i < c; i++, j = (j + 1) % c) if (old->songs.at[j].size == s->size && !strcmp(old->songs.at[j].path, p)) { was = &old->songs.at[j]; break; } }   // same place as last time first
-            if (was) *s = *was; else { readTags(*s); opened++; }
+            if (was) *s = *was; else { opened++; if (!readTags(*s)) l.songs.n--; }
         }
         if (k == PICTURE) { if (album < 0) { Album* a = l.albums.add(); if (!a) continue; strcpy_s(a->path, dir); album = l.albums.n - 1; } Album& a = l.albums.at[album]; if (!a.count++) strncpy_s(a.first, d.cFileName, _TRUNCATE); }
     } while (FindNextFileA(h, &d));
@@ -186,7 +192,10 @@ static DWORD WINAPI scanner(void*)
 #ifdef TEST_MEDIA
         walk(l, old, "game:\\testdata", ALL, 0);
 #endif
-#if !defined TEST_MEDIA || defined TEST_MEDIA_REAL
+#ifdef TEST_PLAYER
+        walk(l, old, "game:\\testdata\\music", ALL, 0);
+#endif
+#if !defined TEST_PLAYER && !defined TEST_MEDIA || defined TEST_MEDIA_REAL
         char p[260]; for (int i = 0; i < DRIVES; i++) if (drive[i].here) { if (i) { walk(l, old, drive[i].link, ALL, 0); continue; } for (int k = 0; k < sizeof kUsual / sizeof *kUsual; k++) { join(p, drive[i].link, kUsual[k].name); walk(l, old, p, kUsual[k].kinds, 0); } }   // a stick: everything on it; the hard drive: the usual folder names
 #endif
         for (int i = 0;; i++) { EnterCriticalSection(&lock); const bool more = i < folders; const Folder f = folder[more ? i : 0]; LeaveCriticalSection(&lock); if (!more) break; walk(l, old, f.path, f.kinds, 0); }
@@ -200,6 +209,6 @@ static bool take() { Library* l = fresh; if (!l) return false; freeLibrary(now);
 static void load()
 {
     InitializeCriticalSection(&lock); wake = CreateEvent(NULL, FALSE, FALSE, NULL); now = new Library; memset(now, 0, sizeof *now); mount(); drives(); restore();
-    HANDLE h = CreateThread(NULL, 128 * 1024, scanner, NULL, CREATE_SUSPENDED, NULL); XSetThreadProcessor(h, 3); SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL); ResumeThread(h); CloseHandle(h); look();
+    HANDLE h = CreateThread(NULL, 512 * 1024, scanner, NULL, CREATE_SUSPENDED, NULL); XSetThreadProcessor(h, 3); SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL); ResumeThread(h); CloseHandle(h); look();
 }
 }

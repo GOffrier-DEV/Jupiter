@@ -1,4 +1,4 @@
-// Music through the console's own player (XMP), so it goes on while the user looks around. Our own songs become a title playlist; what the
+// The music player. Two things can play: media_decoded.h, for lists with songs only a plugin can decode, and otherwise the console's own player (XMP), so it goes on while the user looks around. Our own songs become a title playlist; what the
 // console's library, players on USB and Windows Media Connect computers offer is listed and played by the system itself. Worker thread only, except "sounding" and "line".
 #pragma once
 #include <xmp.h>
@@ -10,9 +10,14 @@ static volatile LONG sounding, change;                                          
 static char title[48], artist[48], album[48]; static DWORD length; static XMP_STATE state; static bool loaded;   // what plays, as the console reports it
 static XMP_HANDLE list; static bool pausedByFilm; static XMP_MEDIASOURCEINFO source[MAX_SOURCES]; static DWORD sources;
 
-static const char* reason(DWORD e) { return e == ERROR_ACCESS_DENIED ? "The guide is in charge of the music. Stop it there first." : e == ERROR_UNSUPPORTED_TYPE ? "WAV, FLAC and Opus need the NXEfix plugin, and the song in the Music folder or on USB" : e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? "The song is no longer there" : "The console's player refused this music"; }
+static const char* reason(DWORD e) { return e == ERROR_ACCESS_DENIED ? "The guide is in charge of the music. Stop it there first." : e == ERROR_UNSUPPORTED_TYPE ? "This song cannot be played. Most formats need the FFmpeg plugin" : e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? "The song is no longer there" : "The console's player refused this music"; }
 static void poll()
 {
+    if (media_decoded::active())
+    {
+        EnterCriticalSection(&media_decoded::door); const Song n = media_decoded::now; LeaveCriticalSection(&media_decoded::door); const XMP_STATE s = media_decoded::playing ? XMP_STATE_PLAYING : XMP_STATE_PAUSED;
+        if (s != state || strcmp(n.title, title) || strcmp(n.artist, artist) || strcmp(n.album, album) || n.ms != length) { state = s; strcpy_s(title, n.title); strcpy_s(artist, n.artist); strcpy_s(album, n.album); length = n.ms; loaded = true; InterlockedIncrement(&change); sys::logf("media: decoded music state %d, %s, %u ms\n", s, title, length); } sounding = s == XMP_STATE_PLAYING; return;
+    }
     XMP_STATE s = XMP_STATE_IDLE; if (XMPGetStatus(&s) != ERROR_SUCCESS) s = XMP_STATE_IDLE; static XMP_SONGINFO i; char t[48] = "", a[48] = "", b[48] = ""; DWORD ms = 0;
     if (s != XMP_STATE_IDLE) { ZeroMemory(&i, sizeof i); const DWORD e = XMPGetCurrentSong(&i, NULL); if (e == ERROR_SUCCESS) { sys::narrow(t, sizeof t, i.wszTitle); sys::narrow(a, sizeof a, i.wszArtist); sys::narrow(b, sizeof b, i.wszAlbum); ms = i.dwDuration; } }
     if (s != state || strcmp(t, title) || strcmp(a, artist) || strcmp(b, album) || ms != length) { state = s; strcpy_s(title, t); strcpy_s(artist, a); strcpy_s(album, b); length = ms; loaded = s != XMP_STATE_IDLE; InterlockedIncrement(&change); sys::logf("media: music state %d, song of %u ms\n", s, ms); }
@@ -20,6 +25,7 @@ static void poll()
 }
 static DWORD start(XMP_HANDLE next, XMP_HANDLE first)
 {
+    media_decoded::tell(media_decoded::STOP);
     XMPSetPlaybackBehavior(media_files::shuffle ? XMP_PLAYBACKMODE_SHUFFLE : XMP_PLAYBACKMODE_INORDER, media_files::repeat ? XMP_REPEATMODE_PLAYLIST : XMP_REPEATMODE_NOREPEAT, XMP_PLAYBACKFLAG_NONE, NULL);
     if (list) { XMPStop(NULL); XMPDeleteTitlePlaylist(list); list = NULL; }              // the old list goes first: deleting it later stops the new one too
     const DWORD e = XMPPlayTitlePlaylist(next, first, NULL); if (e) { XMPDeleteTitlePlaylist(next); return e; } list = next; pausedByFilm = false; Sleep(50); poll(); return 0;
@@ -45,12 +51,15 @@ static DWORD playLibrary(const Song* const* s, int n, int first);
 static DWORD play(const Song* const* s, int n, int first, bool any = false)
 {
     if (n < 1) return ERROR_FILE_NOT_FOUND; if (first < 0 || first >= n) first = 0; int from = 0; if (n > MAX_LIST) { from = max(0, min(n - MAX_LIST, first - 20)); n = MAX_LIST; } s += from; first -= from; bool all = true; for (int i = 0; i < n; i++) if (!plain(*s[i])) all = false; if (all) return playFiles(s, n, first);
+    bool dec = true; for (int i = 0; i < n && dec; i++) dec = plugins::decodes(s[i]->path) || any && i != first; if (dec) { XMPStop(NULL); media_decoded::repeat = media_files::repeat; const DWORD e = media_decoded::play(s, n, first, media_files::shuffle); Sleep(30); poll(); if (!e || any && media_decoded::active()) return 0; media_decoded::tell(media_decoded::STOP); }   // the whole list, so that MP3s in between follow without a gap
     if (!playLibrary(s, n, first)) return 0; if (any) for (int i = 0; i < n && !plain(*s[first]); i++) first = (first + 1) % n; if (!plain(*s[first])) return ERROR_UNSUPPORTED_TYPE; const Song** t = new const Song*[n]; int k = 0, at = 0; for (int i = 0; i < n; i++) if (plain(*s[i])) { if (i == first) at = k; t[k++] = s[i]; } const DWORD e = playFiles(t, k, at); delete[] t; return e;
 }
-static void toggle() { if (state == XMP_STATE_PLAYING) XMPPause(NULL); else XMPContinue(NULL); Sleep(50); poll(); }
-static void skip(bool next) { if (next) XMPNext(NULL); else XMPPrevious(NULL); Sleep(80); poll(); }
-static void stop() { XMPStop(NULL); Sleep(50); poll(); }
-static void behave() { XMPSetPlaybackBehavior(media_files::shuffle ? XMP_PLAYBACKMODE_SHUFFLE : XMP_PLAYBACKMODE_INORDER, media_files::repeat ? XMP_REPEATMODE_PLAYLIST : XMP_REPEATMODE_NOREPEAT, XMP_PLAYBACKFLAG_NONE, NULL); media_files::save(); }
+static void makeRoom() { if (state != XMP_STATE_PLAYING) return; if (media_decoded::active()) media_decoded::tell(media_decoded::PAUSE); else XMPPause(NULL); pausedByFilm = true; }   // for a film
+static void goOn() { pausedByFilm = false; if (media_decoded::active()) media_decoded::tell(media_decoded::GO_ON); else XMPContinue(NULL); poll(); }
+static void toggle() { if (media_decoded::active()) { media_decoded::tell(media_decoded::playing ? media_decoded::PAUSE : media_decoded::GO_ON); poll(); return; } if (state == XMP_STATE_PLAYING) XMPPause(NULL); else XMPContinue(NULL); Sleep(50); poll(); }
+static void skip(bool next) { if (media_decoded::active()) { media_decoded::tell(next ? media_decoded::NEXT : media_decoded::BEFORE); poll(); return; } if (next) XMPNext(NULL); else XMPPrevious(NULL); Sleep(80); poll(); }
+static void stop() { if (media_decoded::active()) { media_decoded::tell(media_decoded::STOP); poll(); return; } XMPStop(NULL); Sleep(50); poll(); }
+static void behave() { media_decoded::repeat = media_files::repeat; if (media_decoded::active()) media_decoded::behave(media_files::shuffle); XMPSetPlaybackBehavior(media_files::shuffle ? XMP_PLAYBACKMODE_SHUFFLE : XMP_PLAYBACKMODE_INORDER, media_files::repeat ? XMP_REPEATMODE_PLAYLIST : XMP_REPEATMODE_NOREPEAT, XMP_PLAYBACKFLAG_NONE, NULL); media_files::save(); }
 
 // ---- the console's own library
 static void findSources() { sources = 0; const DWORD e = XMPGetConnectedMediaSources(source, MAX_SOURCES, &sources); if (e) sources = 0; }

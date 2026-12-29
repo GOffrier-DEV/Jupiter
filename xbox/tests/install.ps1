@@ -8,6 +8,6 @@ try {
   if ($now -and $now -notmatch '\\Homebrew\\Jupiter\\|\\dash\.xex$') { throw "BUSY: $now is running and was left alone" }
   & (Join-Path $root 'deploy.ps1') -Console $Console -Only $Only
   $log = Join-Path $root 'build\installed.log'; $p = Start-Process (Join-Path $root 'build\watch.exe') -ArgumentList $Console, '"E:\Homebrew\Jupiter\jupiter.xex"', ($Seconds + 60) -RedirectStandardOutput $log -NoNewWindow -PassThru; $t = [Diagnostics.Stopwatch]::StartNew(); $began = -1
-  while (-not $p.HasExited) { Start-Sleep -Milliseconds 500; if ($began -lt 0 -and (Select-String -Path $log -Pattern 'EDRAM tiles' -Quiet)) { $began = $t.Elapsed.TotalSeconds }; if ($began -ge 0 -and $t.Elapsed.TotalSeconds - $began -gt $Seconds) { $p.Kill() } }
+  while (-not $p.HasExited) { Start-Sleep -Milliseconds 500; if ($began -lt 0 -and (Select-String -Path $log -Pattern 'EDRAM tiles' -Quiet)) { $began = $t.Elapsed.TotalSeconds }; if ($began -ge 0 -and $t.Elapsed.TotalSeconds - $began -gt $Seconds) { & (Join-Path $root 'build\watch.exe') stop; [void]$p.WaitForExit(8000) } }
   Get-Content $log | Select-String 'EXCEPTION|FATAL|BREAK|caller|frame|EDRAM'
 } finally { if ($have) { $turn.ReleaseMutex() } }

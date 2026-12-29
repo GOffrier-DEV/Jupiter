@@ -1,0 +1,14 @@
+# Builds the FFmpeg plugin: build\pack\FFmpeg. Usage: .\build.ps1 [-Console <address>] [-Again]. Needs the Xbox 360 SDK, RXDK-360, Python 3, and once, for FFmpeg itself, WSL with gcc, make and python3 (about two minutes)
+param([string]$Console, [switch]$Again)
+$ErrorActionPreference = 'Stop'; $here = $PSScriptRoot; $b = Join-Path $here 'build'; $rx = if ($env:RXDK360) { $env:RXDK360.TrimEnd('\') } else { 'C:\Program Files\RXDK-360' }; $clang = "$rx\bin\clang\bin"; $inc = "$rx\bin\clang\include"; New-Item -ItemType Directory -Force $b | Out-Null
+function Run($exe, $argv) { & $exe @argv | Out-Host; if ($LASTEXITCODE) { throw "$exe failed ($LASTEXITCODE)" } }
+if ($Again -and (Test-Path "$b\lib")) { Remove-Item -Recurse -Force "$b\lib" }
+if (-not (Test-Path "$b\lib\done")) { Push-Location $here; try { Run 'wsl' @('-e', 'bash', '-c', 'bash configure.sh > build/configure.txt 2>&1') } finally { Pop-Location }; Set-Content "$b\lib\done" 'ok' }
+Run "$clang\clang.exe" @('--target=powerpc64-unknown-xbox360', '-c', '-O2', '-std=c17', '-Wall', '-Wno-builtin-macro-redefined', '-D__FILE__="ffmpeg"', '-fshort-wchar', '-ffunction-sections', '-fdata-sections', '-fno-builtin-malloc', '-D__Picolibc__', '-D_GNU_SOURCE', '-isystem', "$inc\config", '-isystem', "$inc\picolibc", '-include', 'picolibc.h', '-include', 'stdlib.h', "-I$b\src", "-I$b\lib", '-o', "$b\wrap.o", "$here\wrap.c")
+# RXDK's libc.a is picolibc and, in the members named xbox_ and posix_, RXDK's own code under the GPL 3: only picolibc's are used
+if (-not (Test-Path "$b\picolibc.a")) { New-Item -ItemType Directory -Force "$b\libc" | Out-Null; Push-Location "$b\libc"; try { Run "$clang\llvm-ar.exe" @('x', "$rx\lib\xbox\libc.a"); Set-Content '..\libc.rsp' (Get-ChildItem *.o | Where-Object { $_.Name -notmatch '^(xbox_|posix_)' } | ForEach-Object Name) -Encoding ascii; Run "$clang\llvm-ar.exe" @('rcs', '..\picolibc.a', '@..\libc.rsp') } finally { Pop-Location } }
+$libs = 'avformat', 'avcodec', 'swresample', 'avutil' | ForEach-Object { "$b\lib\lib$_\lib$_.a" }
+Run "$clang\ld.lld.exe" (@('-r', '--gc-sections', '--allow-multiple-definition', '-e', 'jff_open', '-u', 'jff_read', '-u', 'jff_seek', '-u', 'jff_close', '-u', 'jff_decoders', '-u', 'jff_packets', '-u', 'jff_decode', '-u', 'jff_reset', '-u', 'jff_film', '-u', 'jff_next', '-u', 'jff_jump', '-u', 'jff_end', '-Map', "$b\ffmpeg.map", '-o', "$b\ffmpeg.o", "$b\wrap.o", '--start-group') + $libs + "$b\picolibc.a" + '--end-group')
+Run 'py' @('-3', '-I', "$here\elf2coff.py", $b, "$b\ffmpeg.o"); Run 'py' @('-3', '-I', "$here\check.py", "$b\ffmpeg.o", "$b\ffmpeg.map")
+$src = "$b\pack\FFmpeg"; New-Item -ItemType Directory -Force $src | Out-Null; Copy-Item "$here\FFmpeg.cpp", "$here\films.cpp", "$here\films.h", "$here\mf.h", "$here\wrap.h", "$here\LICENSE.txt" $src
+$more = @{}; if ($Console) { $more.Console = $Console }; & (Join-Path $here '..\..\sdk\build-plugin.ps1') $src -Libs "$b\ffmpeg.obj" @more

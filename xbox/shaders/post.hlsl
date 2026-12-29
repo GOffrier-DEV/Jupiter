@@ -1,4 +1,4 @@
-// build: vs ps ps_jump:JUMP=1 ps_streak:BLUR=6,CUT=1 ps_air:AIR=1 ps_smear:SMEAR=1 ps_meter:METER=1 ps_iris:IRIS=1 ps_down:DOWN=1 ps_blur:BLUR=2 ps_wide:BLUR=6 ps_mix:MIX=1
+// build: vs ps ps_jump:JUMP=1 ps_streak:BLUR=6,CUT=1 ps_air:AIR=1 ps_smear:SMEAR=1 ps_meter:METER=1 ps_iris:IRIS=1 ps_down:DOWN=1 ps_blur:BLUR=2 ps_wide:BLUR=6 ps_mix:MIX=1 ps_size:SIZE=1
 // The whole post chain. Every pass is one RECTLIST primitive without a vertex buffer, drawn with D3DRS_HALFPIXELOFFSET on, so uv lands on pixel centres.
 //   down  1280x720 -> 320x180, mostly what is brighter than 1; blur / wide  one direction of a Gaussian (5 or 13 fetches); mix  adds the three scales;
 //   meter, iris  log brightness on a 32x32 grid, then its slow average: the camera's exposure, never read by the CPU
@@ -17,7 +17,9 @@ sampler2D gGrain : register(s3);
 float4 k[8] : register(c0);
 #define NEAR .01                                 // kNear in main.cpp; depth = near / distance along the view, 0 = nothing there
 
-#if DOWN
+#if SIZE
+float4 ps(float2 uv : TEXCOORD0) : COLOR0 { return tex2D(g0, uv); }     // the finished 1280x720 picture to the size of the screen
+#elif DOWN
 // Nine 2x2 averages, tent weighted: every scene pixel counts the same wherever it falls in the 4x4 cell, so a drifting star keeps its bloom.
 // The knee is smooth because a hard threshold is what makes small lights flicker; the brightness weight only holds back the very brightest.
 // tested: a 1 px light drifting across cells varies +-18% here, +-29% with four plain taps and a threshold.

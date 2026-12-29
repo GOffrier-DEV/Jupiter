@@ -1,4 +1,3 @@
-// Jupiter's own plugins: the files in the folder plugins next to jupiter.xex. Nothing loads them yet.
 // Dashlaunch's launch.ini is only read, never written: the file manager warns before it deletes a plugin the console loads when it starts.
 #pragma once
 namespace homebrew
@@ -56,20 +55,4 @@ static const char* neededAtStart(const char* path)                              
 {
     for (int i = 0; i < plugins.count; i++) if (plugins.v[i].on && driveOf(plugins.v[i].file) && within(plugins.v[i].file, path)) return leaf(plugins.v[i].file); return NULL;
 }
-#ifdef TEST_PLUGINS
-static const char* const kPlugins = "Hdd:\\";                                              // test builds: a folder that has some; it is only read
-#else
-static const char* const kPlugins = "game:\\plugins";
-#endif
-static int eachPlugin(shell::Page* p)                                                     // how many there are; with a page, one row each
-{
-    Listing l; if (!exists(kPlugins) || !list(kPlugins, l)) return 0; int n = 0;
-    for (int i = 0; i < l.n; i++)
-    {
-        char f[PATH], name[64], size[32]; Xex x; if (!isXex(l.v[i].name) || !join(f, kPlugins, l.v[i].name) || !readXex(f, x) || !x.isDll()) continue; n++; if (!p) continue;
-        strncpy_s(name, l.v[i].name, _TRUNCATE); if (strlen(name) > 4 && isXex(name)) name[strlen(name) - 4] = 0; sizeText(size, sizeof size, fileSize(f)); p->add(name, "%s", size);
-    }
-    return n;
-}
-static void fillPlugins(shell::Page& p) { strcpy_s(p.note, "Jupiter has no plugins yet"); eachPlugin(&p); }
 }

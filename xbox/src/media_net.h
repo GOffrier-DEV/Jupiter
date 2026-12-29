@@ -122,7 +122,7 @@ static void open(const shell::Page& p, int row, char* arg)
 static shell::Result act(const shell::Page& p, int row, bool a, bool slides)
 {
     Shelf* f = shelf[p.depth]; if (!f || row < 0) return shell::STAY; if (slides) { row = 0; while (row < f->n && f->item[row].kind != media_files::PICTURE) row++; } if (row >= f->n || !f->item[row].kind || (!a && !slides)) return shell::STAY; const Item& m = f->item[row];
-    if (m.kind != media_files::PICTURE) { if (strlen(m.url) >= 500) { shell::toast("The server's address for this is too long"); return shell::STAY; } if (media_music::state == XMP_STATE_PLAYING) { XMPPause(NULL); media_music::pausedByFilm = true; } media_view::openFilm(m.url, m.title, media_files::leftAt(m.url)); return shell::STAY; }
+    if (m.kind != media_files::PICTURE) { if (strlen(m.url) >= 500) { shell::toast("The server's address for this is too long"); return shell::STAY; } media_music::makeRoom(); media_view::openFilm(m.url, m.title, media_files::leftAt(m.url)); return shell::STAY; }
     int n = 0, first = 0; for (int i = 0; i < f->n; i++) if (f->item[i].kind == media_files::PICTURE && strlen(f->item[i].url) < 260) { if (i == row) first = n; n++; } char (*to)[260] = n ? (char (*)[260])media_image::big(n * 260) : NULL; if (!to) return shell::STAY; n = 0; for (int i = 0; i < f->n; i++) if (f->item[i].kind == media_files::PICTURE && strlen(f->item[i].url) < 260) strcpy_s(to[n++], f->item[i].url); if (!media_view::openPictures(to, n, first, slides)) shell::toast("Not enough memory to show pictures"); return shell::STAY;
 }
 static void again() { searched = false; }

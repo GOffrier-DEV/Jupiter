@@ -4,6 +4,8 @@
 #include "media_image.h"
 #include "media_tags.h"
 #include "media_files.h"
+#include "media_supply.h"
+#include "media_decoded.h"
 #include "media_music.h"
 #include "media_player.h"
 #include "media_view.h"
@@ -27,7 +29,7 @@ static DWORD WINAPI thumbMaker(void*)
 {
     for (;;)
     {
-        Sleep(30); if (thumbs >= READY || media_view::fullscreen()) continue; Want w; int best = -1; EnterCriticalSection(&desk); { const int at = shell::depth[2] == wantPage ? shell::chosen[2][wantPage] : 0; int d = 9; for (int i = 0; i < wantCount; i++) if (!wants[i].state && abs(wants[i].row - at) < d) { d = abs(wants[i].row - at); best = i; } if (best >= 0) { wants[best].state = 1; w = wants[best]; } } LeaveCriticalSection(&desk); if (best < 0) continue;
+        Sleep(media_view::fullscreen() ? 250 : 30); if (thumbs >= READY || media_view::fullscreen()) continue; Want w; int best = -1; EnterCriticalSection(&desk); { const int at = shell::depth[2] == wantPage ? shell::chosen[2][wantPage] : 0; int d = 9; for (int i = 0; i < wantCount; i++) if (!wants[i].state && abs(wants[i].row - at) < d) { d = abs(wants[i].row - at); best = i; } if (best >= 0) { wants[best].state = 1; w = wants[best]; } } LeaveCriticalSection(&desk); if (best < 0) continue;
         media_image::Picture p; const DWORD t = GetTickCount(); if (!media_image::load(w.path, 192, 192, p, &noStop)) continue; const int n = min(min(p.w, p.h), 128), x0 = (p.w - n) / 2, y0 = (p.h - n) / 2; for (int y = 0; y < n; y++) memmove(p.px + y * n, p.px + (y + y0) * p.w + x0, n * 4); p.w = p.h = n;
         BYTE* b = new BYTE[n * n * 3 + n + 128]; const DWORD size = media_image::toPng(p, b); media_image::release(p); EnterCriticalSection(&desk); thumb[thumbs].key = w.key; thumb[thumbs].png = b; thumb[thumbs].size = size; InterlockedIncrement(&thumbs); LeaveCriticalSection(&desk); sys::logf("media: little picture %u bytes in %u ms\n", size, GetTickCount() - t);
     }
@@ -167,7 +169,7 @@ static void open(const Page& p, int row, char* arg)
 }
 
 static shell::Result played(DWORD e) { if (e) shell::toast("%s", media_music::reason(e)); return shell::REFRESH; }
-static shell::Result showFilm(const char* path, bool begin) { char t[96]; stem(t, sizeof t, path); if (media_music::state == XMP_STATE_PLAYING) { XMPPause(NULL); media_music::pausedByFilm = true; } media_view::openFilm(path, t, begin ? 0 : leftAt(path)); return shell::STAY; }
+static shell::Result showFilm(const char* path, bool begin) { char t[96]; stem(t, sizeof t, path); media_music::makeRoom(); media_view::openFilm(path, t, begin ? 0 : leftAt(path)); return shell::STAY; }
 static shell::Result showFolder(const Listing& l, int entry, bool slides)                // pictures of one folder, starting with this entry
 {
     int n = 0, first = 0; for (int i = 0; i < l.e.n; i++) if (l.e.at[i].kind == PICTURE) { if (i == entry) first = n; n++; } if (!n) return shell::STAY; char (*to)[260] = (char (*)[260])media_image::big(n * 260); if (!to) return shell::STAY; n = 0; for (int i = 0; i < l.e.n; i++) if (l.e.at[i].kind == PICTURE && join(to[n], l.path, l.e.at[i].name)) n++;
@@ -191,7 +193,7 @@ static shell::Result act(const Page& p, int row, WORD button)
     case ARTISTS: case ALBUMS: if (x && row >= 0 && r.flags & shell::PAGE) { char g[260] = ""; open(p, row, g); const int n = pick(g, picked, 8000); return played(media_music::play(picked, n, 0, true)); } return shell::STAY;
     case SONGS: { if (r.id != ID_SONG) return shell::STAY; const int n = pick(p.arg, picked, 8000); if (i >= n) return shell::REFRESH; if (x) { shuffle = true; save(); } else if (!a) return shell::STAY; return played(media_music::play(picked, n, i)); }
     case PLAYING: switch (r.id) { case ID_PAUSE: media_music::toggle(); break; case ID_NEXT: media_music::skip(true); break; case ID_PREVIOUS: media_music::skip(false); break; case ID_MODE: shuffle = !shuffle; media_music::behave(); break; case ID_REPEAT: repeat = !repeat; media_music::behave(); break; case ID_STOP: media_music::stop(); return shell::BACK; } return shell::REFRESH;
-    case LISTS: if (a && r.id == ID_LIST && i < listCount) { const DWORD e = XMPPlayUserPlaylist(&lists_[i], NULL); Sleep(50); media_music::poll(); return played(e); } return shell::STAY;
+    case LISTS: if (a && r.id == ID_LIST && i < listCount) { media_decoded::tell(media_decoded::STOP); const DWORD e = XMPPlayUserPlaylist(&lists_[i], NULL); Sleep(50); media_music::poll(); return played(e); } return shell::STAY;
     case SOURCE: if (a && r.id == ID_DETAIL && i < sysCount) return played(media_music::playDetails(sys_, sysCount, i)); return shell::STAY;
     case PICTURES_: if (y) { look(); InterlockedIncrement(&bump); return shell::REFRESH; } if (x && r.id == BROWSE && row + (int)p.data < now->albums.n) return showFolder(list(shell::MAX_DEPTH - 1, now->albums.at[row + (int)p.data].path), 0, true); return shell::STAY;
     case USB: case BROWSE:
@@ -213,7 +215,7 @@ static void playAll()
 {
 #ifdef TEST_MEDIA_CYCLE                                                                // the same films opened and closed again and again, some at once, then long waits: the decoder modules must stay sound
     static int turn; static DWORD at, shutAt; static const DWORD hold[] = { 0, 300, 1000, 0, 4000, 100, 2000, 0, 600, 5000, 200, 3000 }, rest[] = { 1, 1, 1, 1, 1, 45, 1, 1, 1, 1, 1, 45 }; const DWORD n0 = GetTickCount(); if (!now->done || turn > 13) return;
-    if (turn == 12 && n0 - shutAt > 45000) { sys::logf("CYCLE last film, left open\n"); for (int i = 0; i < now->films.n; i++) if (strstr(now->films.at[i].path, "F h264 ac3.mp4")) showFilm(now->films.at[i].path, true); turn = 13; at = n0; return; } if (turn == 12) return; if (turn == 13) { if (n0 - at > 12000) { sys::logf("PLAY done\n"); turn = 14; } return; }
+    if (turn == 12 && n0 - shutAt > 45000) { sys::logf("CYCLE last film, left open\n"); for (int i = 0; i < now->films.n; i++) if (strstr(now->films.at[i].path, "F h264 ac3.mp4")) showFilm(now->films.at[i].path, true); turn = 13; at = n0; return; } if (turn == 12) return; if (turn == 13) { if (n0 - at > 12000) { { sys::logf("PLAY done\n"); shell::leave(); } turn = 14; } return; }
     if (!at && n0 - shutAt > 1000 * (turn ? rest[turn - 1] : 1)) { static const char* const w[] = { "F h264 ac3.mp4", "Clip main", "F h264 silent", "Clip mpeg2" }; for (int i = 0; i < now->films.n; i++) if (strstr(now->films.at[i].path, w[turn % 4])) { showFilm(now->films.at[i].path, true); break; } at = n0; const DWORD h = hold[turn]; Sleep(h); media_view::press = XINPUT_GAMEPAD_B; for (int k = 0; k < 500 && media_view::fullscreen(); k++) Sleep(10); MEMORYSTATUS m; GlobalMemoryStatus(&m); sys::logf("CYCLE %d, open %u ms, closed %d, memory %u MB\n", turn, h, !media_view::fullscreen(), (UINT)(m.dwAvailPhys >> 20)); turn++; at = 0; shutAt = GetTickCount(); }
     return;
 #endif
@@ -221,10 +223,10 @@ static void playAll()
 #ifdef TEST_MEDIA_REAL                                                                   // the real folders and library: numbers only, never names
     static bool real; if (!real) { real = true; int k[6] = { 0 }; for (int i = 0; i < now->songs.n; i++) { const char* e = dot(now->songs.at[i].path); k[!_stricmp(e, "mp3") ? 0 : !_stricmp(e, "wma") ? 1 : !_stricmp(e, "flac") ? 2 : !_stricmp(e, "opus") ? 3 : 4]++; if (!now->songs.at[i].ms) k[5]++; } sys::logf("REAL mp3 %d wma %d flac %d opus %d wav %d, without length %d\n", k[0], k[1], k[2], k[3], k[4], k[5]);
         static XMP_SONGDETAILS big_[64]; media_music::findSources(); DWORD e = 0; const DWORD t0 = GetTickCount(); const int n = media_music::sources ? media_music::songs(0, NULL, big_, 64, e) : 0; sys::logf("REAL library: %d songs (64 asked), error %u, %u ms\n", n, e, GetTickCount() - t0); if (n) { sys::logf("REAL library play %u\n", media_music::playDetails(big_, n, 0)); Sleep(5000); media_music::poll(); sys::logf("REAL state %d\n", media_music::state); media_music::stop(); }
-        for (int i = 0; i < now->songs.n; i++) if (!media_music::plain(now->songs.at[i])) { const Song* g = &now->songs.at[i]; sys::logf("REAL %s play %u\n", dot(g->path), media_music::play(&g, 1, 0)); Sleep(6000); media_music::poll(); sys::logf("REAL state %d\n", media_music::state); media_music::stop(); break; } sys::logf("PLAY done\n"); step = 200; return; }
+        for (int i = 0; i < now->songs.n; i++) if (!media_music::plain(now->songs.at[i])) { const Song* g = &now->songs.at[i]; sys::logf("REAL %s play %u\n", dot(g->path), media_music::play(&g, 1, 0)); Sleep(6000); media_music::poll(); sys::logf("REAL state %d\n", media_music::state); media_music::stop(); break; } { sys::logf("PLAY done\n"); shell::leave(); } step = 200; return; }
 #endif
     if (step < 100) { if (step && d < 4000) return; t = GetTickCount(); if (step && step <= now->songs.n) sys::logf("PLAY song state after 4 s: %d\n", media_music::state); { DWORD n = 0; static XMP_MEDIASOURCEINFO q[20]; BOOL c = 0; const DWORD e1 = XMPGetConnectedMediaSources(q, 20, &n), e2 = XMPTitleHasPlaybackControl(&c); sys::logf("PLAY sources %u count %u, control %u %d, lists %d\n", e1, n, e2, c, lists_ ? 0 : (lists_ = (XMP_USERPLAYLISTINFO*)media_image::big(200 * sizeof(XMP_USERPLAYLISTINFO)), media_music::playlists(lists_, 200))); for (DWORD i = 0; i < n; i++) sys::logf("  source type %d\n", q[i].eType); } if (step < now->songs.n && !(TEST_MEDIA_SKIP & 1)) { const Song* s = &now->songs.at[step]; const DWORD e = media_music::play(&s, 1, 0); sys::logf("PLAY song %s: %u, %s\n", dot(s->path), e, e ? media_music::reason(e) : ""); step++; return; } if (step) { sys::logf("PLAY list: %u\n", (pick("", picked, 8000), media_music::play(picked, now->songs.n, 1))); media_music::skip(true); media_music::toggle(); media_music::toggle(); } step = 100; return; }
-    if (step == 100) { if (d < 3000 || media_view::fullscreen()) return; if (film >= now->films.n) { sys::logf("PLAY done\n"); step = 200; return; } 
+    if (step == 100) { if (d < 3000 || media_view::fullscreen()) return; if (film >= now->films.n) { { sys::logf("PLAY done\n"); shell::leave(); } step = 200; return; } 
 #ifdef TEST_MEDIA_ONLY                                                                  // only films with this in the name, all steps
         if (!strstr(now->films.at[film].path, TEST_MEDIA_ONLY)) { film++; return; }
 #endif
@@ -232,27 +234,35 @@ static void playAll()
         if (strncmp(leaf(now->films.at[film].path), TEST_MEDIA_QUICK, strlen(TEST_MEDIA_QUICK))) { film++; return; }
 #endif
         sys::logf("PLAY film %s\n", leaf(now->films.at[film].path)); showFilm(now->films.at[film].path, false); t = GetTickCount(); step = 101; return; }
-    if (step >= 101 && step < 200) { if (!media_view::fullscreen()) { step = 100; film++; return; } const DWORD k = d / 1000; const int part = step - 101; static const WORD key[] = { 0, XINPUT_GAMEPAD_Y, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_DPAD_LEFT, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B }; static const DWORD at[] = { 4, 6, 10, 12, 16, 19, 23 }; if (part < 7 && k >= at[part]) {
+    if (step >= 101 && step < 200) { if (!media_view::fullscreen()) { step = 100; film++; return; } const DWORD k = d / 1000; const int part = step - 101; static const WORD key[] = { XINPUT_GAMEPAD_Y, XINPUT_GAMEPAD_RIGHT_SHOULDER, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_DPAD_LEFT, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B }; static const DWORD at[] = { 4, 6, 10, 12, 16, 19, 23 }; if (part < 7 && k >= at[part]) {
 #ifdef TEST_MEDIA_QUICK
         if (part == 1) { media_view::press = XINPUT_GAMEPAD_B; step = 108; return; }
 #endif
         MEMORYSTATUS m; GlobalMemoryStatus(&m); sys::logf("PLAY step %d at %u of %u s, memory %u MB\n", part, media_view::placeNow, media_view::placeOf, (UINT)(m.dwAvailPhys >> 20)); media_view::snapNow = 1; Sleep(300); media_view::press = key[part]; step++; } }
 }
 #endif
+#ifdef TEST_PLAYER
+static void playerTest();
+#endif
 static DWORD stamp()
 {
 #ifdef TEST_MEDIA_PLAY
     playAll();
 #endif
+    static DWORD told; if (sys::resting) { media_music::poll(); media_view::checkpoint(); if (media_music::state == XMP_STATE_PLAYING) media_music::makeRoom(); return told; }   // a film: only its place, and a list that was still starting when it began
     static DWORD seen, beat; static LONG shutSeen; if (++beat % 2 == 1 && !media_view::fullscreen()) { const DWORD d = drives(); if (d != seen) { if (seen) look(); seen = d; InterlockedIncrement(&bump); } }
-    media_music::poll(); media_view::checkpoint(); if (media_view::mode == media_view::FILM && media_music::state == XMP_STATE_PLAYING) { XMPPause(NULL); media_music::pausedByFilm = true; }                                                 // a list that was still starting when the film began
-    if (take()) InterlockedIncrement(&bump); if (takeThumbs()) InterlockedIncrement(&bump); if (shutSeen != media_view::closed) { shutSeen = media_view::closed; if (media_music::pausedByFilm) { media_music::pausedByFilm = false; XMPContinue(NULL); media_music::poll(); } save(); InterlockedIncrement(&bump); }
+    { static LONG known; if (known != plugins::decSerial) { known = plugins::decSerial; look(); } }   // a plugin brought or took formats: look for songs again
+    media_music::poll();
+    if (take()) InterlockedIncrement(&bump); if (takeThumbs()) InterlockedIncrement(&bump); if (shutSeen != media_view::closed) { shutSeen = media_view::closed; if (media_music::pausedByFilm) { media_music::goOn(); } save(); InterlockedIncrement(&bump); }
     static LONG page, at; if (shell::chosen[2][shell::depth[2]] != at || shell::depth[2] != page) { page = shell::depth[2]; at = shell::chosen[2][page]; const DWORD k = shell::page(2)->kind; if (k == PICTURES_ || k == BROWSE || k == USB) InterlockedIncrement(&bump); }   // the list moved: little pictures for the rows around it
-    return (DWORD)bump + (DWORD)media_music::change + (looking ? 0x40000000 : 0);
+#ifdef TEST_PLAYER
+    playerTest();
+#endif
+    return told = (DWORD)bump + (DWORD)media_music::change + (looking ? 0x40000000 : 0);
 }
 static void load()
 {
-    InitializeCriticalSection(&desk); wants = new Want[64]; media_image::fetch = media_net::fetch; media_files::load(); media_music::poll(); HANDLE h = CreateThread(NULL, 64 * 1024, thumbMaker, NULL, CREATE_SUSPENDED, NULL); XSetThreadProcessor(h, 3); SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL); ResumeThread(h); CloseHandle(h); drives();
+    InitializeCriticalSection(&desk); wants = new Want[64]; media_image::fetch = media_net::fetch; media_decoded::load(); media_files::load(); media_music::poll(); HANDLE h = CreateThread(NULL, 64 * 1024, thumbMaker, NULL, CREATE_SUSPENDED, NULL); XSetThreadProcessor(h, 3); SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL); ResumeThread(h); CloseHandle(h); drives();
 #ifdef TEST_MEDIA
     { DWORD n = 0; const DWORD e = XMPGetConnectedMediaSources(media_music::source, 8, &n); sys::logf("MEDIA sources result %u, %u\n", e, n); media_music::findSources();  for (DWORD i = 0; i < media_music::sources; i++) sys::logf("  source type %d\n", media_music::source[i].eType); for (int i = 0; i < DRIVES; i++) sys::logf("  drive %s here %d, %u MB free of %u MB\n", drive[i].link, drive[i].here, (UINT)(drive[i].free >> 20), (UINT)(drive[i].total >> 20)); MEMORYSTATUS m; GlobalMemoryStatus(&m); sys::logf("  memory free %u MB\n", (UINT)(m.dwAvailPhys >> 20)); }
 #endif
@@ -270,6 +280,9 @@ static void load(const D3DPRESENT_PARAMETERS* pp) { media_view::load(pp); }     
 static void update(const Frame& f) { media_view::update(f); }                            // every frame
 static void draw(const Frame& f) { media_view::draw(f); }                                // instead of the scene, post and the interface
 static void present() { media_view::present(); }                                         // after the picture was resolved, before Swap
-static void leave() { media_view::leave(); }                                             // before the program ends or starts another one
+static void leave() { media_view::leave(); media_decoded::tell(media_decoded::STOP); }                                             // before the program ends or starts another one
 static bool sounding() { return media_music::sounding != 0 || media_view::mode == media_view::FILM; }   // music or a film is heard: the scene's own sound steps back
 }
+#ifdef TEST_PLAYER
+#include "player_test.h"
+#endif

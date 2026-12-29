@@ -2,11 +2,12 @@
 // Reads through profile_xam.h; anything that changes something opens the console's own screen.
 #pragma once
 #include "profile_xam.h"
+#include "profile_signin.h"
 namespace tab_profile
 {
 using shell::Page; using shell::Row; using shell::Result; using shell::PAGE; using shell::HEADER; using shell::DIM;
 enum Kind { TOP, CARD, GAMES, GAME, ACHIEVEMENT, FRIENDS, FRIEND, MESSAGES, PARTY, PLAYERS, PROFILES };
-enum Act { GAMERCARD = 100, SIGN_IN, CREATE, JOIN_LIVE, CONNECT, AVATAR, EDIT, SIGN_OUT, OPTIONS, OPEN_MESSAGES, PARTY_SCREEN, PARTY_INVITE, PARTY_LEAVE, ADD_FRIEND, WRITE, INVITE_GAME, INVITE_PARTY, JOIN_GAME, COMPARE, ANSWER };
+enum Act { GAMERCARD = 100, SIGN_IN, CREATE, JOIN_LIVE, CONNECT, AVATAR, EDIT, SIGN_OUT, OPTIONS, OPEN_MESSAGES, PARTY_SCREEN, PARTY_INVITE, PARTY_LEAVE, ADD_FRIEND, WRITE, INVITE_GAME, INVITE_PARTY, JOIN_GAME, COMPARE, ANSWER, AUTO };
 static XTITLE_PLAYED* games; static int gameCount; static prof::Achievement* list; static int listCount; static DWORD listTitle; static XUID listOwner; static XONLINE_FRIEND* pals; static prof::Message* mail; static XPROFILE_ON_DISK* disk;
 static HANDLE ear; static DWORD changes;
 
@@ -19,7 +20,7 @@ static void load()
 #endif
     // The stock dashboard also asks for the internal notices: new messages and friend requests only come that way.
     XAM_PROC(657, HANDLE, (ULONGLONG areas, BOOL internal, DWORD version), listen); const ULONGLONG areas = XNOTIFY_SYSTEM | XNOTIFY_LIVE | XNOTIFY_FRIENDS | XNOTIFY_PARTY;
-    ear = listen ? listen(areas, TRUE, 10) : NULL; if (!ear || ear == INVALID_HANDLE_VALUE) ear = XNotifyCreateListener(areas); prof::look();
+    ear = listen ? listen(areas, TRUE, 10) : NULL; if (!ear || ear == INVALID_HANDLE_VALUE) ear = XNotifyCreateListener(areas); prof::look(); signin::begin();
 }
 static DWORD stamp()
 {
@@ -37,7 +38,7 @@ static DWORD stamp()
         case 0x82000006: case 0x8200000C: case 0x84000004: case 0x84000005: case 0x84000006: case 0x8e040004: changes++; break;   // message list, recent players, friend request, answer, result, party state
         }
     }
-    prof::look(); prof::tickPictures(); DWORD s = 0; for (DWORD i = 0; i < 4; i++) s = s * 4 + XUserGetSigninState(i); return (changes + prof::more) * 4096 + s * 16 + (prof::user & 15);
+    prof::look(); prof::tickPictures(); DWORD s = 0; for (DWORD i = 0; i < 4; i++) s = s * 4 + XUserGetSigninState(i); static bool was; if (signin::underWay() != was) { was = !was; changes++; } return (changes + prof::more) * 4096 + s * 16 + (prof::user & 15);
 }
 
 static void failed(Page& p, const char* note) { p.state = shell::FAILED; strcpy_s(p.note, note); }
@@ -57,7 +58,7 @@ static void top(Page& p)
     if (u == prof::NO_USER)
     {
         const int n = prof::profiles(disk, 64); char d[64] = ""; if (n >= 0) sprintf_s(d, n == 1 ? "%d profile on this console" : "%d profiles on this console", n);
-        act(p, "Sign in", SIGN_IN, d); act(p, "Create profile", CREATE); return;
+        act(p, "Sign in", SIGN_IN, signin::underWay() ? "Your profile is being signed in" : d); act(p, "Create profile", CREATE); return;
     }
     XUSER_SIGNIN_INFO who; ZeroMemory(&who, sizeof who); XUserGetSigninInfo(u, 0, &who); const prof::Reach reach = prof::reach(u); const char* tier = prof::tier(u); const bool on = reach == prof::REACH_OK, guest = (who.dwInfoFlags & XUSER_INFO_FLAG_GUEST) != 0;
     prof::Setting s[4] = { { XPROFILE_GAMERCARD_CRED }, { XPROFILE_GAMERCARD_ACHIEVEMENTS_EARNED }, { XPROFILE_GAMERCARD_TITLES_PLAYED }, { XPROFILE_GAMERCARD_PICTURE_KEY } }; prof::settings(u, s, 4);
@@ -76,7 +77,8 @@ static void top(Page& p)
     }
     else { strcpy_s(d, reach == prof::REACH_LOCAL ? "Needs Xbox LIVE" : prof::why(reach)); strcpy_s(m, d); strcpy_s(g, d); }
     go(p, "Friends", FRIENDS, d); go(p, "Messages", MESSAGES, m); go(p, "Party", PARTY, g); go(p, "Recent players", PLAYERS, "");
-    if (!guest) { act(p, "Avatar", AVATAR, "Opens the avatar editor"); act(p, "Edit profile", EDIT); }
+    if (!guest) { act(p, "Avatar", AVATAR, "Opens the avatar editor"); act(p, "Edit profile", EDIT);
+        const bool mine = signin::who && signin::who == prof::xuidOf(u, 1); Row* r = act(p, "Sign in automatically", AUTO, !mine ? "Off" : signin::consoleOwn() ? "On. The console's own is on too and slows the start" : "On"); r->flags = (WORD)(shell::TOGGLE | (mine ? shell::ON : 0)); }
     go(p, "Switch profile", PROFILES, ""); act(p, "Sign out", SIGN_OUT, who.szUserName); if (!guest) act(p, "Account settings", OPTIONS);
 }
 
@@ -258,6 +260,7 @@ static Result press(const Page& p, int row, WORD button)
     case CONNECT: return signIn(0x20000);
     case AVATAR: { XAM_PROC(2011, DWORD, (DWORD, DWORD, const WCHAR*), open); if (!open || open(u, 0, NULL)) { shell::toast("The avatar editor is not on this console"); return shell::STAY; } return shell::AWAY; }
     case EDIT: SCREEN(956, (DWORD), (u));
+    case AUTO: { const XUID me = prof::xuidOf(u, 1); const bool on = signin::who != me; if (!me || !signin::choose(on ? me : 0)) shell::toast("That could not be saved"); else if (on && signin::consoleOwn()) shell::toast("Now switch off the console's own automatic sign-in, or the start stays slow"); return shell::REFRESH; }
     case OPTIONS: SCREEN(1261, (DWORD), (u));
     case OPEN_MESSAGES: SCREEN(704, (DWORD), (u));
     case PARTY_SCREEN: SCREEN(773, (DWORD), (u));

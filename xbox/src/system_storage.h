@@ -42,7 +42,7 @@ static void walk(Walk& w, int n, int depth, bool content, volatile ULONGLONG* to
     if (h == INVALID_HANDLE_VALUE) { const DWORD e = GetLastError(); if (e != ERROR_FILE_NOT_FOUND && e != ERROR_NO_MORE_FILES) InterlockedIncrement(&w.u->unread); return; }
     do
     {
-        if (shell::leaving) break; const int k = (int)strlen(f.cFileName); if (f.cFileName[0] == '.' && (k == 1 || (k == 2 && f.cFileName[1] == '.'))) continue;
+        sys::rest(); if (shell::leaving) break; const int k = (int)strlen(f.cFileName); if (f.cFileName[0] == '.' && (k == 1 || (k == 2 && f.cFileName[1] == '.'))) continue;
         const bool dir = (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0; volatile ULONGLONG* at = to; bool in = content;
         if (!depth)                                                                      // every folder in the root gets a line of its own, Content is split by type
         {

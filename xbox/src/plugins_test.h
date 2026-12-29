@@ -1,0 +1,23 @@
+// Test builds only (TEST_PLUGINS): needs sdk/examples/Hello and TextViewer and tests/BadPlugin on the console. Writes under game:\testdata only. Not with WATCH_DEBUGGER=1: with a debugger connected the console repeats a memory fault for ever instead of handing it to the program. Prints PASS or FAIL lines, then PLUGINS done.
+#pragma once
+namespace plugins_test
+{
+using namespace plugins;
+static int bad; static void check(bool ok, const char* what) { if (!ok) bad++; sys::logf("%s %s\n", ok ? "PASS" : "FAIL", what); }
+static int at(const char* file) { for (int i = 0; i < MOST; i++) if (all[i].state != NONE && !_stricmp(all[i].file, file)) return i; return -1; }
+static int row(const shell::Page& p, const char* name) { for (int i = 0; i < p.count; i++) if (!strcmp(p.rows[i].name, name)) return i; return -1; }
+static void get(shell::Page& p, int tab, DWORD kind, ULONGLONG data, const char* arg, const char* title) { static shell::Page like; ZeroMemory(&like, sizeof like); like.tab = tab; like.depth = 1; like.kind = kind; like.data = data; strcpy_s(like.arg, arg); strcpy_s(like.title, title); shell::fillPage(p, like); sys::logf("  page %s: %d rows, state %d, %s\n", p.title, p.count, p.state, p.note); }
+static void run()
+{
+    static shell::Page &p = *shell::newPage(), &q = *shell::newPage(); const int hello = at("Hello"), text = at("TextViewer"), wrong = at("BadPlugin"); check(hello >= 0 && text >= 0 && wrong >= 0, "all three are found"); if (hello < 0 || text < 0 || wrong < 0) { sys::logf("PLUGINS done, %d wrong\n", bad); return; }
+    check(all[hello].state == ON_ && all[text].state == ON_ && all[wrong].state == ON_, "all three are on"); sys::logf("  Hello %s by %s, %s, built %s\n", all[hello].version, all[hello].author, all[hello].licence, all[hello].built);
+    get(p, 1, 0, 0, "", "Homebrew"); int r = row(p, "Hello"); check(r > 0 && p.rows[r].flags & shell::PAGE && row(p, "File manager") == 0 && row(p, "Bad page") > 0, "rows at the end of the tab"); if (r < 0) return; get(q, 1, p.rows[r].id, 0, "", "Hello"); check(q.count == 4 && !strcmp(q.a, "Select") && q.tip[0], "Hello's page");
+    r = row(q, "Count"); check(plugins::act(q, r, XINPUT_GAMEPAD_A) == shell::REFRESH, "a button"); get(q, 1, q.kind, 0, "", "Hello"); check(!strcmp(q.rows[row(q, "Count")].detail, "1"), "  it counted"); r = row(q, "Some rows"); const DWORD child = q.rows[r].id; get(p, 1, child, 0, "", "Some rows"); check(p.count == all[hello].host.number(all[hello].host.self, "rows"), "the page below");
+    Setting* s = find(hello, "rows"); check(s != NULL, "a setting"); if (s) { const int was = s->value; check(hSetNumber(&all[hello], "rows", 7) && !hSetNumber(&all[hello], "rows", 99), "set, and out of range refused"); stop(hello, OFF); check(row(p, "x") < 0 && !find(hello, "rows"), "off"); get(p, 1, child, 0, "", "Some rows"); check(p.state == shell::FAILED, "its open page says so"); check(plugins::start(hello), "on again"); s = find(hello, "rows"); check(s && s->value == 7, "the setting was kept"); if (s) hSetNumber(&all[hello], "rows", was); }
+    get(p, 1, MANAGE_ITEM, 0, "Hdd:\\DEVKIT\\Homebrew\\Jupiter\\media\\hud_font.txt", "hud_font.txt"); r = row(p, "Read as text"); check(r == 0, "offered on a text file, first"); if (r >= 0) { char arg[260] = ""; plugins::open(p, r, arg); get(q, 1, p.rows[r].id, 0, arg, "Read as text"); check(q.count >= 5 && !strncmp(q.rows[0].name, "The interface font", 18), "the text"); for (int i = 0; i < min(q.count, 4); i++) sys::logf("  | %s\n", q.rows[i].name); }
+    get(p, 1, MANAGE_ITEM, 0, "Hdd:\\DEVKIT\\Homebrew\\Jupiter\\media\\ring.bin", "ring.bin"); check(row(p, "Read as text") < 0, "not offered on other files");
+    get(p, 1, 0, 0, "", "Homebrew"); r = row(p, "Bad page"); get(q, 1, p.rows[r].id, 0, "", "Bad page"); check(q.count == shell::MAX_ROWS && strlen(q.title) == 47, "too many rows and a title without an end are cut"); check(plugins::act(q, 0, XINPUT_GAMEPAD_X) == shell::STAY, "a senseless answer is ignored");
+    check(plugins::act(q, 0, XINPUT_GAMEPAD_A) == shell::REFRESH && all[wrong].state == FAULT, "a fault is survived"); get(q, 1, q.kind, 0, "", "Bad page"); check(q.state == shell::FAILED, "its page is closed"); get(p, 1, 0, 0, "", "Homebrew"); check(row(p, "Bad page") < 0 && row(p, "Hello") > 0, "the others stay"); char v[24] = ""; readList(); check(lookUp(listText, "BadPlugin", v, sizeof v) && !strncmp(v, "fault ", 6), "it stays off the next time");
+    mark(all[wrong], NULL); mark(all[hello], "starting"); mark(all[hello], NULL); check(!lookUp(listText, "BadPlugin", v, sizeof v) && !lookUp(listText, "Hello", v, sizeof v), "plugins.ini is tidy again"); sys::logf("PLUGINS done, %d wrong\n", bad);
+}
+}
