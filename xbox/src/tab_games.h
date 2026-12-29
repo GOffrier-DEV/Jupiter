@@ -55,11 +55,17 @@ static bool erase(const char* folder, ULONGLONG total, ULONGLONG& gone, const ch
 namespace tab_games
 {
 using namespace games;
+enum { L_XBOX, L_360, L_XNA, L_ALL, L_ARCADE, L_DISC, L_KINECT, L_DEMO, L_INDIE, LOGOS };             // media\logo_*.png, in this order
 enum { TOP, ALL, ARCADES, INDIES, DEMOS, DETAILS, PLAY_DISC, NOTHING, DEVKITS, DISCS, ORIGINALS, KINECTS, FOLDERS };
 // The kinds of game the stock dashboard tells apart (its content types and the Kinect mark), except that extracted games and Games on Demand are both simply Xbox 360.
-static const struct Kind { int id; const char *name, *none; } kKinds[] = {
-    { ALL, "All games", "No games found. The folders to look in are listed in folders.txt next to Jupiter." }, { FOLDERS, "Xbox 360", "No Xbox 360 games found. The folders to look in are listed in folders.txt next to Jupiter." }, { ARCADES, "Arcade", "No arcade games on this console." }, { INDIES, "Indie games", "No indie games on this console." },
-    { DEVKITS, "Devkit", "No games in HDD:\\DEVKIT." }, { DISCS, "Installed from disc", "No disc is installed on this console." }, { ORIGINALS, "Original Xbox", "No original Xbox games on this console." }, { KINECTS, "Kinect", "No Kinect games on this console." }, { DEMOS, "Demos", "No demos on this console." } };
+static const struct Kind { int id; const char *name, *none; int logo; } kKinds[] = {
+    { ALL, "All games", "No games found. The folders to look in are listed in folders.txt next to Jupiter.", L_ALL }, { FOLDERS, "Xbox 360", "No Xbox 360 games found. The folders to look in are listed in folders.txt next to Jupiter.", L_360 }, { ARCADES, "Arcade", "No arcade games on this console.", L_ARCADE }, { INDIES, "Indie games", "No indie games on this console.", L_INDIE },
+    { DEVKITS, "Devkit", "No games in HDD:\\DEVKIT.", L_XNA }, { DISCS, "Installed from disc", "No disc is installed on this console.", L_DISC }, { ORIGINALS, "Original Xbox", "No original Xbox games on this console.", L_XBOX }, { KINECTS, "Kinect", "No Kinect games on this console.", L_KINECT }, { DEMOS, "Demos", "No demos on this console.", L_DEMO } };
+#ifdef TEST_KINDS                                                                        // test builds: types without games are shown too
+static const bool kAllKinds = true;
+#else
+static const bool kAllKinds = false;
+#endif
 enum { KINDS = sizeof kKinds / sizeof *kKinds };
 static const Kind& kindOf(int id) { for (int i = 0; i < KINDS; i++) if (kKinds[i].id == id) return kKinds[i]; return kKinds[0]; }
 
@@ -75,10 +81,14 @@ static void playedText(char* s, int cap, const FILETIME& u)                     
 static bool devkit(const Game& g);
 static const char* place(const Game& g) { return devkit(g) ? "Devkit" : under(g.path, kDrives[0].device) ? "hard drive" : strstr(g.path, "\\Mass") ? "USB drive" : strstr(g.path, "Mu") ? "memory unit" : "storage"; }
 // The two consoles' logos, for their entries and for games without a picture of their own.
-static BYTE* logo[2]; static DWORD logoSize[2];                                          // 0 the first Xbox, 1 Xbox 360
-static void loadLogos() { static const char* const n[2] = { "game:\\media\\logo_xbox.png", "game:\\media\\logo_xbox360.png" }; for (int i = 0; i < 2; i++) if (GetFileAttributesA(n[i]) != 0xFFFFFFFF) logo[i] = readFile(n[i], logoSize[i]); }
+static BYTE* logo[LOGOS]; static DWORD logoSize[LOGOS];
+static void loadLogos()
+{
+    static const char* const n[LOGOS] = { "xbox", "xbox360", "xna", "all", "arcade", "disc", "kinect", "demo", "indie" };
+    for (int i = 0; i < LOGOS; i++) { char p[64]; sprintf_s(p, "game:\\media\\logo_%s.png", n[i]); if (GetFileAttributesA(p) != 0xFFFFFFFF) logo[i] = readFile(p, logoSize[i]); }
+}
 static short logoOf(int k) { return logo[k] ? shell::image(0x4C4F474F00000000ull + k, logo[k], logoSize[k]) : -1; }
-static short picture(const Game& g) { return g.icon.bytes ? shell::image(g.key, g.icon.bytes, g.icon.size) : g.original || g.type == T_ORIGINAL ? logoOf(0) : !g.type || g.type == T_DEMAND || g.type == T_DISC ? logoOf(1) : -1; }
+static short picture(const Game& g) { return g.icon.bytes ? shell::image(g.key, g.icon.bytes, g.icon.size) : logoOf(devkit(g) ? L_XNA : g.original || g.type == T_ORIGINAL ? L_XBOX : g.type == T_ARCADE ? L_ARCADE : g.type == T_INDIE || g.type == T_XNA ? L_INDIE : g.type == T_DEMO ? L_DEMO : L_360); }
 static bool devkit(const Game& g) { return devFolder(g.path); }   // where development tools put programs
 static bool inGroup(const Game& g, int group) { if (g.hidden) return false; switch (group) { case ALL: return g.type != T_DEMO; case ARCADES: return g.type == T_ARCADE; case INDIES: return g.type == T_INDIE || g.type == T_XNA; case DEMOS: return g.type == T_DEMO; case DISCS: return g.type == T_DISC; case ORIGINALS: return g.type == T_ORIGINAL || g.original; case KINECTS: return g.facts.kinect != 0; case FOLDERS: return ((!g.type && !g.original) || g.type == T_DEMAND) && !devkit(g); case DEVKITS: return devkit(g); } return false; }
 static int number(int group) { int n = 0; for (int i = 0; i < count; i++) n += inGroup(*list[i], group); return n; }
@@ -91,9 +101,9 @@ static void showName(char* s, int cap, const Game& g) { bool more = false; for (
 static void top(shell::Page& p)
 {
     strcpy_s(p.title, "Games"); strcpy_s(p.a, "Play"); strcpy_s(p.x, "Details"); if (disc.media) { shell::Row* r = p.add("Play disc", "%s", disc.name); r->id = PLAY_DISC; if (disc.icon.bytes) r->image = shell::image(disc.title, disc.icon.bytes, disc.icon.size); }
-    static Recent r[MAX_GAMES]; int n = 0; for (int i = 0; i < playedCount && n < MAX_GAMES; i++) { if (!played[i].last.dwHighDateTime || !played[i].title) continue; for (int k = 0; k < count; k++) if (!list[k]->hidden && list[k]->facts.title == played[i].title) { r[n].p = &played[i]; r[n++].g = list[k]; break; } }
+    static Recent r[MAX_GAMES]; int n = 0; for (int i = 0; i < playedCount && n < MAX_GAMES; i++) { if (!played[i].last.dwHighDateTime || !played[i].title) continue; for (int k = 0; k < count; k++) if (!list[k]->hidden && !devkit(*list[k]) && list[k]->facts.title == played[i].title) { r[n].p = &played[i]; r[n++].g = list[k]; break; } }
     qsort(r, n, sizeof *r, byTime); for (int i = 0; i < min(n, 5); i++) { char s[64], t[64]; playedText(s, sizeof s, r[i].p->last); showName(t, sizeof t, *r[i].g); shell::Row* w = p.add(t, "%s", s); w->id = DETAILS; w->data = r[i].g->key; w->image = picture(*r[i].g); }
-    for (int i = 0; i < KINDS; i++) { const int k = number(kKinds[i].id); if (!k && kKinds[i].id != ALL) continue; shell::Row* w = k ? p.add(kKinds[i].name, "%d installed", k) : p.add(kKinds[i].name, "%s", complete ? "None installed" : "Looking for games"); w->id = kKinds[i].id; w->flags = shell::PAGE; if (w->id == FOLDERS) w->image = logoOf(1); else if (w->id == ORIGINALS) w->image = logoOf(0); }
+    for (int i = 0; i < KINDS; i++) { const int k = number(kKinds[i].id); if (!k && kKinds[i].id != ALL && !kAllKinds) continue; shell::Row* w = k ? p.add(kKinds[i].name, "%d installed", k) : p.add(kKinds[i].name, "%s", complete ? "None installed" : "Looking for games"); w->id = kKinds[i].id; w->flags = shell::PAGE; w->image = logoOf(kKinds[i].logo); }
 }
 static void group(shell::Page& p)
 {

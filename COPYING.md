@@ -15,6 +15,6 @@ libraries themselves.
 | [Oxanium](https://github.com/sevmeyer/oxanium) font | `xbox/media/hud.bin` and `mediafont.bin`, `examples/shared/fonts.css` | [SIL OFL 1.1](licenses/Oxanium-OFL.txt) |
 | Saira Condensed font | `examples/shared/fonts.css` | [SIL OFL 1.1](licenses/SairaCondensed-OFL.txt) |
 | NASA's Extravehicular Mobility Unit model | `examples/shared/suit.js`, and the suits in `xbox/media/debris_mesh.bin` and `event_crew.bin` | Public domain |
-| Xbox and Xbox 360 logos | `xbox/media/logo_xbox.png`, `logo_xbox360.png` | Trademarks of Microsoft, not covered by this licence |
+| Xbox, Xbox 360 and XNA logos, icons of the Xbox 360 dashboard | `xbox/media/logo_*.png` | Trademarks and artwork of Microsoft, not covered by this licence |
 
 Jupiter is not made or endorsed by Microsoft.

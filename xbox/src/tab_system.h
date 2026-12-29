@@ -112,7 +112,7 @@ static void fillInfo(Page& p)
     if (console::XamGetSystemVersion) { const DWORD v = console::XamGetSystemVersion(); p.add("Dashboard", "%u.%u.%u.%u", v >> 28, v >> 24 & 15, v >> 8 & 0xffff, v & 255); }
     MEMORYSTATUS m; m.dwLength = sizeof m; GlobalMemoryStatus(&m); p.add("Memory", "%u MB free of %u MB", m.dwAvailPhys >> 20, m.dwTotalPhys >> 20);
     const DWORD up = GetTickCount() / 60000; if (up >= 1440) p.add("Running for", "%u d %u h %u min", up / 1440, up / 60 % 24, up % 60); else p.add("Running for", "%u h %u min", up / 60, up % 60);
-    p.add("Jupiter", "Version 1.0, " __DATE__);
+    p.add("Jupiter", "Version 1.1, " __DATE__);
 }
 static void fillLeave(Page& p)
 {

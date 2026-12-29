@@ -1,4 +1,4 @@
-# Builds from nothing and packs what a console needs into build\Jupiter-<Version>.zip. Usage: .\release.ps1 -Version 1.0
+# Builds from nothing and packs what a console needs into build\Jupiter-<Version>.zip. Usage: .\release.ps1 -Version 1.1
 param([Parameter(Mandatory)][string]$Version)
 $ErrorActionPreference = 'Stop'; $root = Split-Path $PSScriptRoot; $out = Join-Path $PSScriptRoot 'build\release'; $pack = Join-Path $out 'pack\Jupiter'; $zip = Join-Path $PSScriptRoot "build\Jupiter-$Version.zip"
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }; if (Test-Path $zip) { Remove-Item -Force $zip }

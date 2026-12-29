@@ -41,7 +41,7 @@ You need Windows, the Xbox 360 SDK (21256) with `XEDK` set, and nothing else for
 ```powershell
 cd xbox
 .\build.ps1                          # build\jupiter.xex and build\media
-.\release.ps1 -Version 1.0           # clean build and build\Jupiter-1.0.zip
+.\release.ps1 -Version 1.1           # clean build and build\Jupiter-1.1.zip
 .\deploy.ps1 -Console <address>      # copies it to a console running XBDM
 ```
 
