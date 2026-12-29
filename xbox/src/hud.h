@@ -1,0 +1,504 @@
+// The floating interface, drawn over the finished picture: five blade edges, the open one holds the page that shell.h has for it.
+// One vertex stream, one draw call, two textures (glyphs and pictures). Everything important is inside the 90% title-safe area (64..1216, 36..684).
+#pragma once
+#include "hud_vs.h"
+#include "hud_ps.h"
+#ifdef TEST_ALT_HUD                                                                     // a test build next to an installed Jupiter whose hud.bin has another layout
+#define HUD_FILE "game:\\media\\hud_m.bin"
+#else
+#define HUD_FILE "game:\\media\\hud.bin"
+#endif
+namespace hud
+{
+enum { CHARS = 224, FACES = 2, RING = CHARS * FACES, SOLID, CELLS, ROWS = 6, COUNTED = 12, PLACES = 64, MAX_VERTS = 9000 };
+enum { MEDIUM, SEMI };
+using shell::Page; using shell::Row;
+static const char* const kTabs[WORLDS] = { "Games", "Homebrew", "Media", "Profile", "System" };
+static const DWORD kHue[WORLDS] = { 0x8DC669, 0xE8974E, 0x8BA9C9, 0xD3A860, 0xA992CB }, kPale[WORLDS] = { 0xDCEBD2, 0xF6DFCB, 0xDAE4EE, 0xF0E3CB, 0xE5DDF0 };
+static const DWORD kPlate = 0x050806, kText = 0xCDD3CA, kBright = 0xECEFE8, kInk = 0x0A0E0B, kRed = 0xB3131B;
+
+struct Vert { float x, y, u, v; DWORD col; float gain, bias; };
+struct Glyph { WORD x, y, w, h; float left, top, adv; };
+struct P2 { float x, y; };
+static Glyph glyph[CELLS]; static signed char kern[FACES][CHARS][CHARS]; static float atlasW, atlasH, atlasEm, atlasSpread;
+static D3DTexture *atlas, *sheet; static D3DVertexShader* vs; static D3DPixelShader* ps; static D3DVertexDeclaration* decl; static Stream<Vert> stream;
+static Vert* out; static UINT used, drawn; static float ox, oy, dim, edgeL = -1e6f, edgeR = 1e6f;                     // where vertices go, offset and opacity applied to everything, and the soft edges of text that scrolls
+
+// what sound.h listens to; valid for the frame after update()
+static struct { bool move, select, back, ask; } heard;
+struct PicturePlace { short code; UINT last; float a, gain; }; static PicturePlace place_[PLACES]; static short wanted = -1; static UINT tick;   // what each place in the picture texture holds and when it was last shown
+
+static struct
+{
+    int tab, deep; float show, intro, wait, level[WORLDS];                               // tab and page whose list is on screen, list opacity, seconds since it appeared, seconds it has been loading; level = depth, moving smoothly
+    float railX[WORLDS], open[WORLDS], label[WORLDS];
+    float at, scroll; short top[WORLDS][shell::MAX_DEPTH]; bool snap;                    // chosen row and first visible row, moving smoothly; where every page was scrolled to
+    float idle, quiet, drift, bump[2], nudge, flash, hold, sweep, actFor, still, clicked, gone, awayFor; bool holding, away; char going[64];
+    int titleTab, page; float titleA; WORD dir; float repeat, heldFor, pageRepeat;
+    float ask, askHold, askH, optionY; int option; LONG askSerial; bool askHoldNeeded; char askText[256], askYes[24], askNo[24];
+    float work, workFor, part, partSeen; char workText[96]; float toast, toastFor; LONG toastSerial; char toastText[128];
+    char place[24]; const Row* placeOf; int placeAt, placeN;
+} s;
+
+static void load()
+{
+#ifdef TEST_FAKE                                                                         // the new atlas under a name of its own: other builds on the console still read the old one
+#define HUD_BIN "game:\\media\\hud_t.bin"
+#else
+#define HUD_BIN HUD_FILE
+#endif
+    DWORD size; BYTE* file = readFile(HUD_BIN, size); const DWORD* h = (const DWORD*)file;
+    const UINT w = h[1], n = h[2]; if (h[0] != 0x48554431 || h[3] != CHARS || size != 24 + sizeof glyph + sizeof kern + w * n) die("hud.bin layout");
+    atlasW = (float)w; atlasH = (float)n; atlasEm = (float)h[4]; atlasSpread = (float)h[5];
+    const BYTE* p = file + 24; memcpy(glyph, p, sizeof glyph); p += sizeof glyph; memcpy(kern, p, sizeof kern); p += sizeof kern;
+    atlas = new D3DTexture; UINT base, mip; XGSetTextureHeaderEx(w, n, 1, 0, D3DFMT_L8, 0, 0, 0, XGHEADER_CONTIGUOUS_MIP_OFFSET, 0, atlas, &base, &mip);
+    BYTE* mem = place(atlas, base, mip, assets); XGTileTextureLevel(w, n, 0, XGGetGpuFormat(D3DFMT_L8), 0, mem, NULL, p, w, NULL); XGOffsetResourceAddress(atlas, mem);
+    XPhysicalFree(file);
+    const D3DVERTEXELEMENT9 e[] = { { 0, 0, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 }, { 0, 8, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0 },
+        { 0, 16, D3DDECLTYPE_D3DCOLOR, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 0 }, { 0, 20, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 1 }, D3DDECL_END() };
+    CHECK(dev->CreateVertexDeclaration(e, &decl)); CHECK(dev->CreateVertexShader(g_hud_vs, &vs)); CHECK(dev->CreatePixelShader(g_hud_ps, &ps));
+    stream.create(MAX_VERTS); s.tab = s.titleTab = -1; for (int i = 0; i < PLACES; i++) place_[i].code = -1;
+    CHECK(dev->CreateTexture(512, 512, 1, 0, D3DFMT_LIN_A8R8G8B8, 0, &sheet, NULL));       // 8 x 8 places, colours as they are in the file: the target holds display values too
+}
+
+// ---- drawing
+static float toward(float v, float to, float step) { return v < to ? min(to, v + step) : max(to, v - step); }
+static float follow(float v, float to, float dt, float speed) { v = to + (v - to) * expf(-dt * speed); return fabsf(v - to) < .05f ? to : v; }
+static DWORD mix(DWORD a, DWORD b, float k)
+{
+    DWORD r = 0; for (int i = 0; i < 24; i += 8) { const float x = (float)(a >> i & 255), y = (float)(b >> i & 255); r |= (DWORD)(x + (y - x) * k + .5f) << i; } return r;
+}
+static DWORD shade(DWORD rgb, float a) { return rgb | (DWORD)(sat(a * dim) * 255 + .5f) << 24; }
+static void put(float x, float y, float u, float v, DWORD col, float gain, float bias) { out->x = x + ox; out->y = y + oy; out->u = u; out->v = v; out->col = col; out->gain = gain; out->bias = bias; out++; }   // sequential writes only
+static bool room() { if (used + 4 > MAX_VERTS) return false; used += 4; return true; }
+
+static int slot(char c) { const BYTE b = (BYTE)c; return b < 32 ? '?' - 32 : b - 32; }
+static float width(int face, float size, const char* t) { float w = 0; for (; *t; t++) { const int a = slot(*t); w += glyph[face * CHARS + a].adv; if (t[1]) w += kern[face][a][slot(t[1])] / 512.0f; } return w * size; }
+static DWORD edge(DWORD col, float x) { const float k = min(sat((x - edgeL + 4) / 16), sat((edgeR - x) / 16)); return k >= 1 ? col : (col & 0xffffff) | (DWORD)((col >> 24) * k) << 24; }
+static void cell(const Glyph& g, float x, float y, float w, float h, float rx, float ry, DWORD col, float gain, float bias)   // rx, ry = direction of reading
+{
+    if (!g.w || (rx > 0 && (x > edgeR || x + w < edgeL - 4)) || !room()) return; const DWORD col2 = rx > 0 ? edge(col, x + w) : col; if (rx > 0) col = edge(col, x); const float u0 = g.x / atlasW, v0 = g.y / atlasH, u1 = (g.x + g.w) / atlasW, v1 = (g.y + g.h) / atlasH;
+    put(x, y, u0, v0, col, gain, bias); put(x + rx * w, y + ry * w, u1, v0, col2, gain, bias);
+    put(x + rx * w - ry * h, y + ry * w + rx * h, u1, v1, col2, gain, bias); put(x - ry * h, y + rx * h, u0, v1, col, gain, bias);
+}
+// x, y = baseline start. halo = opacity of the soft dark edge that keeps text readable over a bright planet without a panel.
+static void text(int face, float size, float x, float y, const char* t, DWORD rgb, float a, float halo, bool up = false)
+{
+    if (a * dim < .004f) return; const float rx = up ? 0.0f : 1.0f, ry = up ? -1.0f : 0.0f, px = size / atlasEm;
+    for (int pass = halo > 0 ? 0 : 1; pass < 2; pass++)
+    {
+        const DWORD col = pass ? shade(rgb, a) : shade(kPlate, a * halo); const float gain = pass ? 2 * atlasSpread * px : 2.6f, bias = pass ? .5f : 1.3f; float pen = 0;
+        for (const char* c = t; *c; c++)
+        {
+            const int i = slot(*c); const Glyph& g = glyph[face * CHARS + i]; const float l = pen + g.left * size, d = g.top * size;
+            cell(g, x + rx * l - ry * d, y + ry * l + rx * d, g.w * px, g.h * px, rx, ry, col, gain, bias);
+            pen += (g.adv + (c[1] ? kern[face][i][slot(c[1])] / 512.0f : 0)) * size;
+        }
+    }
+}
+static void flat(P2 a, P2 b, P2 c, P2 d, DWORD ca, DWORD cb, DWORD cc, DWORD cd)
+{
+    if (!room()) return; const float u = (glyph[SOLID].x + 4) / atlasW, v = (glyph[SOLID].y + 4) / atlasH;
+    put(a.x, a.y, u, v, ca, 0, 1); put(b.x, b.y, u, v, cb, 0, 1); put(c.x, c.y, u, v, cc, 0, 1); put(d.x, d.y, u, v, cd, 0, 1);
+}
+static P2 normal(P2 a, P2 b) { const float x = b.x - a.x, y = b.y - a.y, l = sqrtf(x * x + y * y); const P2 n = { l > 0 ? y / l : 0, l > 0 ? -x / l : 0 }; return n; }
+static P2 mitre(P2 m, P2 n) { const float k = 1 / max(.3f, 1 + m.x * n.x + m.y * n.y); const P2 r = { (m.x + n.x) * k, (m.y + n.y) * k }; return r; }
+static P2 at(P2 p, P2 n, float d) { const P2 r = { p.x + n.x * d, p.y + n.y * d }; return r; }
+// Convex shape, clockwise on screen, one pixel of smoothing on every edge whose bit is not set in "open". a[i] is the opacity at each corner.
+static void shape(const P2* p, const DWORD* col, int n, UINT open)
+{
+    P2 in[12], ex[12];
+    for (int i = 0; i < n; i++)
+    {
+        const int h = (i + n - 1) % n; const P2 a = normal(p[h], p[i]), b = normal(p[i], p[(i + 1) % n]); const bool ha = !(open >> h & 1), hb = !(open >> i & 1);
+        const P2 none = { 0, 0 }, m = ha && hb ? mitre(a, b) : ha ? a : hb ? b : none; in[i] = at(p[i], m, -.5f); ex[i] = at(p[i], m, .5f);
+    }
+    for (int i = 1; i + 1 < n; i += 2) { const int k = min(i + 2, n - 1); flat(in[0], in[i], in[i + 1], in[k], col[0], col[i], col[i + 1], col[k]); }
+    for (int i = 0; i < n; i++) if (!(open >> i & 1)) { const int j = (i + 1) % n; flat(ex[i], ex[j], in[j], in[i], col[i] & 0xffffff, col[j] & 0xffffff, col[j], col[i]); }
+}
+static void line(const P2* p, int n, float w, DWORD col)
+{
+    const float core = max(w * .5f - .5f, 0.0f), edge = w * .5f + .5f; const DWORD none = col & 0xffffff; P2 prev = { 0, 0 };
+    for (int i = 0; i < n; i++)
+    {
+        const P2 m = !i ? normal(p[0], p[1]) : i == n - 1 ? normal(p[n - 2], p[n - 1]) : mitre(normal(p[i - 1], p[i]), normal(p[i], p[i + 1]));
+        if (i) { const P2 a = p[i - 1], b = p[i]; flat(at(a, prev, core), at(b, m, core), at(b, m, -core), at(a, prev, -core), col, col, col, col); flat(at(a, prev, edge), at(b, m, edge), at(b, m, core), at(a, prev, core), none, none, col, col); flat(at(a, prev, -core), at(b, m, -core), at(b, m, -edge), at(a, prev, -edge), col, col, none, none); }
+        prev = m;
+    }
+}
+// The list plate: cut lower left corner, solid up to knee, then fading out to the right.
+static void plate(float x, float y, float w, float h, float cut, float knee, DWORD rgb, float a)
+{
+    if (a * dim < .004f || w <= 1) return; const DWORD c = shade(rgb, a), z = rgb; const float m = x + w * knee; cut = min(cut, w * knee);
+    const P2 l[5] = { { x, y }, { m, y }, { m, y + h }, { x + cut, y + h }, { x, y + h - cut } }, sq[4] = { { x, y }, { m, y }, { m, y + h }, { x, y + h } }; const DWORD lc[5] = { c, c, c, c, c };
+    const UINT end = knee < 1 ? 2u : 0u; if (cut > 0) shape(l, lc, 5, end); else shape(sq, lc, 4, end);
+    if (knee < 1) { const P2 r[4] = { { m, y }, { x + w, y }, { x + w, y + h }, { m, y + h } }; const DWORD rc[4] = { c, z, z, c }; shape(r, rc, 4, 10); }
+}
+static void button(float x, float y, const char* t, DWORD rgb, float a)
+{
+    const Glyph& g = glyph[RING]; const float w = g.w * .5f; const DWORD col = shade(rgb, a);
+    cell(g, x - w * .5f, y - w * .5f, w, w, 1, 0, col, atlasSpread, .5f); text(SEMI, 18, x - width(SEMI, 18, t) * .5f, y + 6.4f, t, rgb, a, 0);
+}
+
+// ---- the blade edges. m = -1 mirrors for the right-hand stack; coordinates are the prototype's, relative to (x, 96)
+static P2 rp(float x, float m, float px, float py) { const P2 r = { x + m * px, 96 + py }; return r; }
+static int curve(P2* o, int n, float x, float m, float x0, float y0, float x1, float y1, float x2, float y2)   // quadratic, start point excluded
+{
+    for (int i = 1; i <= 5; i++) { const float t = i * .2f, u = 1 - t; o[n++] = rp(x, m, u * u * x0 + 2 * u * t * x1 + t * t * x2, u * u * y0 + 2 * u * t * y1 + t * t * y2); } return n;
+}
+static void rail(int k, float x, float m, float open, float a, float reach)
+{
+    P2 p[20]; int n; const float park = (1 - open) * a;
+    if (park > .01f)
+    {
+        P2 b[10] = { rp(x, m, -8, 92), rp(x, m, 15, 92) }; n = curve(b, 2, x, m, 15, 92, 19, 231, 15, 362); b[n++] = rp(x, m, -8, 362); DWORD c[10]; for (int i = 0; i < n; i++) c[i] = shade(kPlate, .66f * park);
+        if (m < 0) for (int i = 0; i < n / 2; i++) { const P2 t = b[i]; b[i] = b[n - 1 - i]; b[n - 1 - i] = t; }
+        shape(b, c, n, 0);
+        p[0] = rp(x, m, 0, 0); n = curve(p, 1, x, m, 0, 0, 5, 42, 7, 84); p[n++] = rp(x, m, 15, 92); n = curve(p, n, x, m, 15, 92, 19, 231, 15, 362); p[n++] = rp(x, m, 7, 370); n = curve(p, n, x, m, 7, 370, 5, 449, 0, 528);
+        line(p, n, 5, shade(kPlate, .30f * park)); line(p, n, 1.5f, shade(kText, .55f * park));   // dark underlay first, or the hairline drowns in a bright planet
+    }
+    if (open * a > .01f)
+    {
+        const DWORD hue = shade(kHue[k], open * a), hair = shade(kHue[k], .55f * open * a);
+        p[0] = rp(x, m, 0, 0); n = curve(p, 1, x, m, 0, 0, 5, 42, 7, 84); p[n++] = rp(x, m, 15, 92); p[n++] = rp(x, m, 15, 150); line(p, n, 2, hue);
+        p[0] = rp(x, m, 15, 470); p[1] = rp(x, m, 15, 500); p[2] = rp(x, m, 7, 508); n = curve(p, 3, x, m, 7, 508, 5, 516, 0, 528); line(p, n, 2, hue);
+        const P2 k0[3] = { rp(x, m, 7, 84), rp(x, m, 15, 92), rp(x, m, 15, 110) }, k1[3] = { rp(x, m, 15, 486), rp(x, m, 15, 500), rp(x, m, 7, 508) }; line(k0, 3, 3.4f, hue); line(k1, 3, 3.4f, hue);
+        if (reach > 150) { const P2 r[2] = { rp(x, m, 15, 150), rp(x, m, 15, reach) }; line(r, 2, 2, hair); }   // the rail follows the selection down
+    }
+}
+
+// ---- longer text
+static int fitting(int face, float size, const char* t, float room)                      // how many characters fit
+{
+    float w = 0; int n = 0; for (; t[n]; n++) { const int a = slot(t[n]); w += (glyph[face * CHARS + a].adv + (n ? kern[face][slot(t[n - 1])][a] / 512.0f : 0)) * size; if (w > room) break; } return n;
+}
+// One line in a given space. Too long: cut with an ellipsis, or, with time >= 0 (seconds since it was chosen), slowly read past from left to right.
+static void say(int face, float size, float x, float y, const char* t, DWORD rgb, float a, float halo, float room, float time = -1)
+{
+    const float over = width(face, size, t) - room; if (over <= 0) { text(face, size, x, y, t, rgb, a, halo); return; }
+    if (time < 0)
+    {
+        char s[260]; int n = min(fitting(face, size, t, room - width(face, size, "\x85")), 256); while (n && t[n - 1] == ' ') n--; memcpy(s, t, n); s[n] = '\x85'; s[n + 1] = 0; text(face, size, x, y, s, rgb, a, halo); return;
+    }
+    const float go = over / 38, all = 1.4f + go + 1.8f + .3f, k = fmodf(time, all), off = over * sat((k - 1.4f) / go), blink = min(time < all ? 1.0f : sat(k / .3f), sat((all - k) / .3f));
+    edgeL = off > 0 ? x : -1e6f; edgeR = off < over ? x + room : 1e6f; text(face, size, x - off, y, t, rgb, a * blink, halo); edgeL = -1e6f; edgeR = 1e6f;
+}
+struct Lines { char s[10][128]; int n; };
+static void wrap(Lines& o, int face, float size, const char* t, float room, int most)    // breaks at spaces
+{
+    for (o.n = 0; *t && o.n < most; o.n++)
+    {
+        while (*t == ' ') t++; const char* nl = strchr(t, '\n'); int n = min(fitting(face, size, t, room), 126); const bool last = o.n == most - 1; if (nl && nl - t <= n) n = (int)(nl - t);
+        else if (t[n] && last) { n = max(0, n - 1); while (n && t[n - 1] == ' ') n--; memcpy(o.s[o.n], t, n); o.s[o.n][n] = '\x85'; o.s[o.n][n + 1] = 0; o.n++; return; }
+        else if (t[n]) { int k = n; while (k > 0 && t[k] != ' ') k--; if (k) n = k; } n = max(n, *t && !(nl == t) ? 1 : 0); memcpy(o.s[o.n], t, n); o.s[o.n][n] = 0; t += n; if (*t == '\n') t++;
+    }
+}
+
+// ---- pictures: a few places of 64 x 64 in one texture, filled one per frame with what is on screen
+static const PicturePlace* findPlace(short code) { for (int i = 0; i < PLACES; i++) if (place_[i].code == code) return &place_[i]; return NULL; }
+static void picture(short code, const char* name, float x, float y, float size, float a) // one see-through step brings it in over the stand-in: a dark tile with the first letter
+{
+    float shown = 0; const PicturePlace* p = code >= 0 ? findPlace(code) : NULL;
+    if (p) { PicturePlace& q = place_[p - place_]; q.last = tick; shown = q.a = min(1.0f, q.a + q.gain); q.gain = 0; } else if (code >= 0 && wanted < 0) wanted = code;
+    if (shown < 1)
+    {
+        const P2 q[4] = { { x, y }, { x + size, y }, { x + size, y + size }, { x, y + size } }; const DWORD top = shade(mix(kPlate, kHue[s.tab], .42f), a * (1 - shown)), low = shade(mix(kPlate, kHue[s.tab], .20f), a * (1 - shown)); flat(q[0], q[1], q[2], q[3], top, top, low, low);
+        while (*name && !((BYTE)*name > 127 || isalnum((BYTE)*name))) name++; const char c[2] = { *name, 0 }; if (*name) text(SEMI, size * .56f, x + size * .5f - width(SEMI, size * .56f, c) * .5f, y + size * .70f, c, kPale[s.tab], .8f * a * (1 - shown), 0);
+    }
+    if (shown > 0 && room())
+    {
+        const int k = (int)(p - place_); const float u = (float)(k % 8 * 64), v = (float)(k / 8 * 64), n = 1.0f / 512; const DWORD c = shade(0xffffff, a * shown); const float e = .5f;
+        put(x, y, (u + e) * n, (v + e) * n, c, 0, 2); put(x + size, y, (u + 64 - e) * n, (v + e) * n, c, 0, 2); put(x + size, y + size, (u + 64 - e) * n, (v + 64 - e) * n, c, 0, 2); put(x, y + size, (u + e) * n, (v + 64 - e) * n, c, 0, 2);
+    }
+}
+static void bringPicture()                                                               // at most one a frame; a place is free once no picture on its way to the screen uses it
+{
+    const short code = wanted; wanted = -1; if (code < 0) return; shell::Image& m = shell::images[code & 1023]; if (m.state != 2 || m.turn != code >> 10) return; __lwsync();
+    int best = -1; for (int i = 0; i < PLACES; i++) if ((place_[i].code < 0 || tick - place_[i].last > 5) && (best < 0 || place_[i].last < place_[best].last)) best = i; if (best < 0) return;
+    D3DLOCKED_RECT r; if (FAILED(sheet->LockRect(0, &r, NULL, D3DLOCK_NOOVERWRITE))) return; for (int y = 0; y < 64; y++) XMemCpyStreaming_WriteCombined((BYTE*)r.pBits + (best / 8 * 64 + y) * r.Pitch + best % 8 * 256, m.pixels + y * 64, 256); sheet->UnlockRect(0);
+    PicturePlace& q = place_[best]; __lwsync(); q.code = m.state == 2 && m.turn == code >> 10 ? code : -1; q.last = tick; q.a = q.gain = 0; m.used = shell::clock;
+}
+
+// ---- the list
+static const float kY0 = 176, kRow = 46, kBig = 70, kList = 212, kRoom = 338;
+static float rowY(int i) { return kY0 + (i - s.scroll) * kRow + (kBig - kRow) * sat(i - s.at); }
+static float barTop() { return kY0 + max(0.0f, min(s.at - s.scroll, ROWS - 1.0f)) * kRow; }
+static void toggle(float x, float y, bool on, DWORD ink, DWORD lamp, float a, float back)            // a small switch: the block sits right and glows when on, left and hollow when off
+{
+    const P2 q[6] = { { x + 4, y }, { x + 34, y }, { x + 34, y + 12 }, { x + 30, y + 16 }, { x, y + 16 }, { x, y + 4 } }; const DWORD c = shade(ink, .85f * a), g = shade(kPlate, back * a), gs[6] = { g, g, g, g, g, g }; if (back > 0) shape(q, gs, 6, 0); P2 l[7]; memcpy(l, q, sizeof q); l[6] = q[0]; line(l, 7, 1.5f, c);
+    const float k = on ? x + 18 : x + 4; const P2 b[4] = { { k, y + 4 }, { k + 12, y + 4 }, { k + 12, y + 12 }, { k, y + 12 } }; if (on) { const DWORD f = shade(lamp, a), fs_[4] = { f, f, f, f }; shape(b, fs_, 4, 0); } else { P2 o[5]; memcpy(o, b, sizeof b); o[4] = b[0]; line(o, 5, 1.5f, c); }
+}
+static void chevron(float x, float y, float up, float a) { const P2 p[3] = { { x - 6, y + 2.5f * up }, { x, y - 2.5f * up }, { x + 6, y + 2.5f * up } }; line(p, 3, 4, shade(kPlate, .6f * a)); line(p, 3, 2, shade(kBright, a)); }
+
+static void list(int t, const Page& p, float a0, float shift, float alone, float time)
+{
+    const int n = p.count, sel = n ? shell::chosen[t][p.depth] : -1; const Row* r = p.rows;
+    if (p.state == shell::LOADING)                                                       // nothing for a moment, then the empty places of the first rows, breathing slowly
+    {
+        const float a = a0 * ease(sat((s.wait - .35f) / .5f)) * (.72f + .28f * cosf((s.wait - .35f) * 2.4f)); static const float k[3] = { .70f, .42f, .20f };
+        for (int i = 0; i < 3; i++) plate(kList + shift, kY0 + i * kRow, 380, 42, 12, .55f, kPlate, k[i] * a); text(MEDIUM, 24, kList + shift + 18, kY0 + 29, "Loading", kText, .75f * a, .40f); return;
+    }
+    if (!n)                                                                              // empty or failed: one plate with the reason; a failure is marked red on the edge
+    {
+        const float a = a0 * ease(sat(s.intro / .24f)); if (a < .004f) return; const bool bad = p.state == shell::FAILED; Lines l; wrap(l, MEDIUM, 22, p.note[0] ? p.note : bad ? "This could not be loaded" : "Nothing here yet", kRoom, 6);
+        plate(kList + shift, kY0, 380, 22 + l.n * 28.0f, 12, .72f, kPlate, .74f * a); if (bad) { const P2 q[2] = { { kList + shift + 1, kY0 }, { kList + shift + 1, kY0 + 10 + l.n * 28.0f } }; line(q, 2, 3, shade(0xD8323A, a)); }
+        for (int i = 0; i < l.n; i++) text(MEDIUM, 22, kList + shift + 18, kY0 + 30 + i * 28, l.s[i], kText, a, .40f); return;
+    }
+    for (int i = max(0, (int)s.scroll - 1); i < min(n, (int)s.scroll + ROWS + 2); i++)
+    {
+        const float k = i - s.scroll, in = ease(sat((s.intro - max(0.0f, min(k, 6.0f)) * .035f) / .24f)), a = in * a0 * (1 - alone) * sat(1 + 2 * k) * sat(1 - 2 * (k - (ROWS - 1))); if (i == sel || a < .004f) continue;
+        const float x = kList + shift - (1 - in) * 14 - alone * 10, y = rowY(i); const WORD fl = r[i].flags;
+        if (fl & shell::HEADER) { const float w = min(width(SEMI, 18, r[i].name), kRoom); say(SEMI, 18, x + 2, y + 32, r[i].name, mix(kHue[t], 0xffffff, .55f), a, .7f, kRoom); const P2 q[2] = { { x + 14 + w, y + 27 }, { x + 320, y + 27 } }; if (w < 290) { const DWORD c = shade(kHue[t], .5f * a), z = kHue[t]; flat(q[0], q[1], at(q[1], normal(q[0], q[1]), -1.5f), at(q[0], normal(q[0], q[1]), -1.5f), c, z, z, c); } continue; }
+        const float off = fl & shell::DIM ? .55f : 1.0f, pic = p.pictures ? 38.0f : 0.0f, sw = fl & shell::TOGGLE ? 50.0f : 0.0f;
+        plate(x, y, 380, 42, 12, .55f, kPlate, .70f * a); if (p.pictures) picture(r[i].image, r[i].name, x + 12, y + 5, 32, a * off);
+        say(MEDIUM, 24, x + 18 + pic, y + 29, r[i].name, kText, a * off, .40f, kRoom - pic - sw); if (sw > 0) toggle(x + 322, y + 13, (fl & shell::ON) != 0, kText, kHue[t], a * off, .75f);
+    }
+    if (n > ROWS) { const float a = .8f * a0 * (1 - alone) * sat((s.intro - .2f) / .25f); chevron(kList + shift + 24, kY0 - 9, 1, a * sat(s.scroll)); chevron(kList + shift + 24, kY0 + ROWS * kRow + kBig - kRow + 8, -1, a * sat(n - ROWS - s.scroll)); }
+    if (r[sel].flags & shell::HEADER) return;
+    {
+        const Row& c = r[sel]; const bool dead = (c.flags & shell::DIM) != 0; const float in = ease(sat(s.intro / .20f)), a = in * a0, x = kList + shift + s.nudge - (1 - in) * 14 + 5 * s.flash, y = barTop(), warm = sat(s.hold * 4 - .6f), pic = p.pictures ? 56.0f : 0.0f, sw = c.flags & shell::TOGGLE ? 54.0f : 0.0f;
+        const DWORD pale = mix(dead ? mix(kPale[t], 0x7D857F, .5f) : kPale[t], 0xffffff, s.flash); const P2 w[4] = { { kList - 17, y + 6 }, { kList - 17, y + 26 }, { x - 9, y + 34 }, { x, y + 34 } }; if (a < .01f) return;
+        line(w, 4, 2, shade(kHue[t], a)); plate(x, y, 380, 66, 12, .88f, pale, .96f * a);
+        const float sweep = ease(s.sweep); if (sweep > 0) plate(x, y, 380 * sweep, 66, 12, .88f, kHue[t], a * sat(s.sweep * 6) * (s.sweep < 1 ? .85f : .76f + .09f * cosf(time * 3)));   // the bar fills while the console works on it, then breathes
+        if (s.hold > 0) plate(x, y, 380 * s.hold, 66, 12, s.hold < 1 ? 1.0f : .88f, kRed, a);
+        if (p.pictures) picture(c.image, c.name, x + 12, y + 9, 48, a); const float up = c.detail[0] ? 31.0f : 42.0f;
+        say(SEMI, max(25.0f, min(28.0f, 27.9f * (kRoom - pic - sw) / max(1.0f, width(SEMI, 28, c.name)))), x + 18 + pic, y + up, c.name, mix(kInk, 0xffffff, warm), a, 0, kRoom - pic - sw, s.still); say(SEMI, 19, x + 18 + pic, y + 55, c.detail, mix(0x2A322C, 0xffffff, warm), a, 0, kRoom - pic - sw, s.still);
+        if (sw > 0) toggle(x + 304, y + 25, (c.flags & shell::ON) != 0, kInk, mix(kHue[t], 0, .45f), a, 0);
+    }
+}
+
+struct Hint { const char *letter, *word; DWORD rgb; };
+static void hints(const Hint* h, int n, float a)                                         // round buttons with what they do, only the ones that do something
+{
+    if (!n || a < .004f) return; float w[4], all = 0, most = 190; for (int pass = 0; pass < 2; pass++) { all = 0; for (int i = 0; i < n; i++) { w[i] = min(width(MEDIUM, 20, h[i].word), most); all += 21 + w[i] + (i ? 34 : 0); } if (all < 560) break; most = (560 - n * 55.0f) / n; }
+    plate(204, 594, max(400.0f, all + 90), 36, 0, all < 200 ? .55f : .78f, kPlate, .70f * a); float x = 228;
+    for (int i = 0; i < n; i++) { button(x, 612, h[i].letter, i ? h[i].rgb : mix(h[i].rgb, 0xffffff, s.flash), a); say(MEDIUM, 20, x + 21, 619, h[i].word, kText, a, .40f, w[i] + .5f); x += 21 + w[i] + 34; }
+}
+static const DWORD kA = 0x9FD36A, kB = 0xE87A66, kX = 0x7DB4E8, kY = 0xE9CC62;
+static const char* holdWord(const char* word) { static char o[40]; strcpy_s(o, "Hold to "); int n = 8; for (; *word && n < 38; word++) o[n++] = *word; o[n] = 0; if (!(o[9] >= 'A' && o[9] <= 'Z')) o[8] = (char)tolower((BYTE)o[8]); return o; }
+
+static void titles(int t, float a, float place)                                          // the open page's name; its parent's name rests small above it, and the two trade places on the way in and out
+{
+    const float e = s.level[t]; const int d0 = max(0, (int)floorf(e) - 1), d1 = min(shell::MAX_DEPTH - 1, (int)ceilf(e));
+    for (int d = d0; d <= d1; d++)
+    {
+        const float k = e - d, up = sat(k), al = k < 0 ? sat(1 + 2 * k) : k > 1 ? 1 - sat((k - 1) * 1.6f) : 1; if (al <= 0) continue;
+        const char* name = d ? shell::stack[t][d]->title : kTabs[t]; const float size = lerp(24, 18, up), x = 228 + (k < 0 ? -k * 40 : 0), y = lerp(143, 104, up) - (k > 1 ? (k - 1) * 12 : 0);
+        say(SEMI, size, x, y, name, mix(kBright, kText, up), a * al * lerp(1, .8f, up), .7f, lerp(place, 300, up));
+    }
+}
+
+static void build(const Frame& f)
+{
+    const int t = s.tab; const Page& p = *shell::stack[t][s.deep]; const float seen = 1 - s.quiet, rel = s.level[t] - s.deep, flow = sat(1 - 2 * fabsf(rel)), whole = s.show * seen, ask = ease(s.ask), alone = ease(sat(s.sweep * 1.5f)), a0 = whole * flow * (1 - ask) * (1 - .55f * s.work);
+    ox = 2 * s.drift * sinf(f.time * .5f); oy = 2 * s.drift * sinf(f.time * .71f); dim = 1;
+#ifdef TEST_HUD_BACK                                                                     // test builds: flat backdrop, to check contrast
+    { const P2 q[4] = { { 0, 0 }, { W, 0 }, { W, H }, { 0, H } }; const DWORD c = 0xff000000u | TEST_HUD_BACK; flat(q[0], q[1], q[2], q[3], c, c, c, c); }
+#endif
+    const bool some = p.count || s.ask > 0; const float bar = lerp(p.state == shell::LOADING || !p.count ? kY0 : barTop(), s.optionY - 7, ask);
+    for (int k = 0; k < WORLDS; k++)                                                     // parked blades hide in a jump, the open edge stays as the anchor
+    {
+        const float a = lerp(s.show, 1, s.open[k] * .75f * (1 - s.gone)) * seen * (1 - .5f * alone); const float m = k > f.dir->tab ? -1.0f : 1.0f;
+        rail(k, s.railX[k], m, s.open[k], a, k == t && s.show > 0 && some && !s.away ? (bar + 27 - 96) * s.show : 0);
+        if (s.label[k] > .01f) text(SEMI, 20, s.railX[k] + (m > 0 ? 4 : -4) + 6, 323 + width(SEMI, 20, kTabs[k]) * .5f, kTabs[k], 0xE3E8E0, s.label[k] * s.show * seen * (1 - .5f * alone), .40f, true);
+    }
+    for (int k = 0; k < 2; k++)
+    {
+        const float cx = k ? 1196.0f : 180.0f, b = s.bump[k], a = whole * (1 - .5f * alone) * (1 - .6f * ask); const char* l = k ? "RB" : "LB"; const DWORD bg = mix(kPlate, kPale[t], b);
+        const P2 q[8] = { { cx - 17, 52 }, { cx + 17, 52 }, { cx + 20, 55 }, { cx + 20, 75 }, { cx + 17, 78 }, { cx - 17, 78 }, { cx - 20, 75 }, { cx - 20, 55 } }; DWORD c[8]; for (int i = 0; i < 8; i++) c[i] = shade(bg, .7f * a);
+        if (a > .01f) { shape(q, c, 8, 0); text(MEDIUM, 19, cx - width(MEDIUM, 19, l) * .5f, 71, l, mix(kText, kInk, b), a, 0); }
+    }
+    {
+        const float pos = p.count > COUNTED && s.place[0] ? width(MEDIUM, 18, s.place) : 0; plate(204, 112, 400, 44, 0, .55f, kPlate, .70f * whole * (1 - alone));   // the tab name outlives the list: in a jump it says where you are going
+        titles(s.titleTab, s.titleA * seen * (1 - .6f * alone) * (1 - .35f * ask), pos > 0 ? kRoom - 10 - pos : kRoom); if (pos > 0) text(MEDIUM, 18, kList + kRoom + 14 - pos, 142, s.place, kText, .75f * a0 * (1 - alone) * sat((s.intro - .2f) / .25f), .7f);
+    }
+    if (a0 > .004f) list(t, p, a0, -rel * 56, alone, f.time);
+
+    if (s.ask > .004f)                                                                   // a question takes the list's place: the words, then the two answers as rows
+    {
+        const float a = ask * whole, x = kList + (1 - ask) * 24; Lines l; wrap(l, MEDIUM, 22, s.askText, kRoom, 9); const float h = 24 + l.n * 28.0f; plate(x, kY0, 400, h, 12, .74f, kPlate, .78f * a);
+        for (int i = 0; i < l.n; i++) text(MEDIUM, 22, x + 18, kY0 + 32 + i * 28, l.s[i], kBright, a, .40f); s.askH = h;
+        for (int i = 0; i < 2; i++)
+        {
+            const char* word = i ? s.askNo : s.askYes; const float y = kY0 + h + 8 + i * 50;
+            if (i != s.option) { plate(x, y, 380, 42, 12, .55f, kPlate, .70f * a); text(MEDIUM, 24, x + 18, y + 29, word, kText, a, .40f); }
+        }
+        { const char* word = s.option ? s.askNo : s.askYes; const float y = s.optionY, x2 = x + s.nudge + 5 * s.flash, warm = sat(s.askHold * 4 - .6f); const P2 w[4] = { { kList - 17, y - 1 }, { kList - 17, y + 13 }, { x2 - 9, y + 21 }, { x2, y + 21 } };
+          line(w, 4, 2, shade(kHue[t], a)); plate(x2, y - 2, 380, 46, 12, .88f, mix(kPale[t], 0xffffff, s.flash), .96f * a); if (s.askHold > 0) plate(x2, y - 2, 380 * s.askHold, 46, 12, s.askHold < 1 ? 1.0f : .88f, kRed, a); text(SEMI, 26, x2 + 18, y + 30, word, mix(kInk, 0xffffff, warm), a, 0); }
+    }
+    float foot = 584;
+    if (s.work > .004f)                                                                  // work in progress: what, how far, and a thin line
+    {
+        const float a = ease(s.work) * s.show, x = 228, w = 340; char pc[8]; pc[0] = 0; if (s.part >= 0) sprintf_s(pc, "%d%%", (int)(s.part * 100)); const float pw = width(MEDIUM, 20, pc); foot = 488;
+        plate(204, 494, 400, 62, 0, .80f, kPlate, .78f * a); say(MEDIUM, 20, x, 521, s.workText, kBright, a, .40f, w - pw - (pw > 0 ? 14 : 0)); if (pw > 0) text(MEDIUM, 20, x + w - pw, 521, pc, kText, a, .40f);
+        const DWORD lo = shade(kText, .28f * a), hi = shade(kHue[t], a), z = kHue[t]; P2 q[4] = { { x, 538 }, { x + w, 538 }, { x + w, 540 }, { x, 540 } }; flat(q[0], q[1], q[2], q[3], lo, lo, lo, lo);
+        if (s.part >= 0) { const float e = x + w * s.partSeen; P2 b[4] = { { x, 537 }, { e, 537 }, { e, 541 }, { x, 541 } }; flat(b[0], b[1], b[2], b[3], hi, hi, hi, hi); }
+        else { const float c = x + w * (.5f + .5f * sinf(f.time * 1.3f)); for (int i = 0; i < 2; i++) { const float e = i ? min(c + 70, x + w) : max(c - 70, x); const DWORD far_ = shade(z, a * (1 - fabsf(e - c) / 70)); const P2 b[4] = { { c, 537 }, { e, 537 }, { e, 541 }, { c, 541 } }; flat(b[0], b[1], b[2], b[3], hi, far_, far_, hi); } }
+    }
+    {
+        Hint h[4]; int n = 0; float a = whole * (1 - alone); const Row* c = shell::current(t); const char* w;
+        if (s.ask > .5f) { const Hint ha = { "A", s.askHoldNeeded && !s.option ? holdWord(s.askYes) : "Choose", kA }, hb = { "B", s.askNo, kB }; h[n++] = ha; h[n++] = hb; a *= sat(s.ask * 2 - 1); }
+        else if (s.work > .5f) { const Hint hb = { "B", shell::work.cancel ? "Stopping" : "Stop", kB }; h[n++] = hb; a *= sat(s.work * 2 - 1); }
+        else
+        {
+            a *= sat(1 - 2 * s.ask) * sat(1 - 2 * s.work) * flow; if (p.state != shell::LOADING) a *= sat((s.intro - .2f) / .25f); else a *= sat((s.wait - .35f) / .3f);
+            if ((w = shell::label(t, XINPUT_GAMEPAD_A)) != NULL) { const Hint q = { "A", c && c->flags & shell::HOLD && !(c->flags & shell::PAGE) ? holdWord(w) : w, kA }; h[n++] = q; }
+            if ((w = shell::label(t, XINPUT_GAMEPAD_X)) != NULL) { const Hint q = { "X", w, kX }; h[n++] = q; } if ((w = shell::label(t, XINPUT_GAMEPAD_Y)) != NULL) { const Hint q = { "Y", w, kY }; h[n++] = q; }
+            if (s.deep) { const Hint q = { "B", "Back", kB }; h[n++] = q; }
+        }
+        hints(h, n, a);
+    }
+    if (p.tip[0] && p.state == shell::READY)                                             // something worth knowing about this page; makes way for messages
+    {
+        const float a = whole * (1 - alone) * flow * sat((s.intro - .3f) / .4f) * sat(1 - 2 * s.toast) * sat(1 - 2 * s.work) * sat(1 - 2 * s.ask);
+        if (a > .004f) { Lines l; wrap(l, MEDIUM, 19, p.tip, 340, 3); const float h = 14 + l.n * 24.0f, y = 584 - h; plate(204, y, 400, h, 0, .70f, kPlate, .62f * a); for (int i = 0; i < l.n; i++) text(MEDIUM, 19, 228, y + 23 + i * 24, l.s[i], kText, .85f * a, .40f); }
+    }
+    if (s.toast > .004f && s.toastText[0])                                               // a short line that comes and goes by itself
+    {
+        Lines l; wrap(l, MEDIUM, 21, s.toastText, 350, 3); const float a = ease(s.toast), h = 14 + l.n * 26.0f, y = foot - h + (1 - a) * 8; plate(204, y, 400, h, 0, .78f, kPlate, .78f * a); const P2 q[2] = { { 205, y }, { 205, y + h } }; line(q, 2, 2, shade(kHue[t], a));
+        for (int i = 0; i < l.n; i++) text(MEDIUM, 21, 228, y + 25 + i * 26, l.s[i], kBright, a, .40f);
+    }
+    // left alone, or while the console starts something, only the name remains
+    const float q = max(s.quiet * s.show * (1 - s.work), s.gone); if (q > .01f) { const char* name = s.gone > 0 ? s.going : p.count && !(p.rows[shell::chosen[t][s.deep]].flags & shell::HEADER) ? p.rows[shell::chosen[t][s.deep]].name : s.deep ? p.title : kTabs[t]; plate(204, 560, 400, 52, 0, .55f, kPlate, .42f * q); say(SEMI, 28, 228, 594, name, kBright, .6f * q, .7f, 360); }
+}
+
+// ---- behaviour
+static WORD direction(const Frame& f)                                                    // from the D-pad or the stick
+{
+    WORD d = f.held & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN); const int limit = s.dir ? 14000 : 18000;   // lower release point, so a stick resting on the edge does not chatter
+    if (abs(f.ly) > limit && abs(f.ly) > abs(f.lx)) d |= f.ly > 0 ? XINPUT_GAMEPAD_DPAD_UP : XINPUT_GAMEPAD_DPAD_DOWN;
+    return d == (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN) ? 0 : d;
+}
+static int stepFrom(const Page& p, int from, int by, bool round)                         // moves over captions; returns "from" when there is nowhere to go
+{
+    const int n = p.count, d = by < 0 ? -1 : 1; int i = from + by; if (round) i = (i % n + n) % n; else i = max(0, min(n - 1, i));
+    for (int k = 0; k < n && p.rows[i].flags & shell::HEADER; k++) { i += d; if (i < 0 || i >= n) { if (!round) break; i = (i + n) % n; } }
+    if (i >= 0 && i < n && !(p.rows[i].flags & shell::HEADER)) return i; if (abs(by) < 2) return from;
+    for (i = d < 0 ? 0 : n - 1; i != from && i >= 0 && i < n; i -= d) if (!(p.rows[i].flags & shell::HEADER)) return i; return from;   // a page jump that ends on a caption at the end of the list
+}
+static float glide(float v, float to, float dt) { if (v < to - 8) v = to - 8; if (v > to + 8) v = to + 8; v = to + (v - to) * expf(-dt * 28); return fabsf(v - to) < .002f ? to : v; }
+
+static void update(const Frame& f)
+{
+    const float dt = f.dt; const Flight& fl = f.dir->fl; heard.move = heard.select = heard.back = heard.ask = false; tick = f.index;
+    if (s.tab < 0) { s.tab = s.titleTab = f.dir->tab; s.snap = true; for (int k = 0; k < WORLDS; k++) s.railX[k] = 1e6f; }
+    const int now = f.dir->tab; shell::front = now;
+    // hidden from the moment a jump starts until just after it lands
+    const bool jumping = fl.on && fl.t < (fl.kind == JUMP_SNAP ? .42f : .65f) + .04f, leaving = jumping || now != s.tab;
+    if (shell::leaving && !s.away)                                                       // the console is taking over: everything but the name steps back. Should nothing come of it, all returns by itself
+    {
+        const Page& p = *shell::page(s.tab); const Row* r = shell::current(s.tab); s.away = true; s.awayFor = 0; strcpy_s(s.going, shell::depth[s.tab] || !r ? p.title : r->name);
+    }
+    if (s.away) { s.awayFor += dt; if (s.awayFor > 20) shell::leaving = 0; if (!shell::leaving) s.away = false; }
+    s.gone = toward(s.gone, s.away && s.sweep >= 1 ? 1.0f : 0.0f, dt / .5f); const bool hidden = s.away && s.sweep >= 1;
+    s.show = toward(s.show, leaving || hidden ? 0.0f : 1.0f, dt / (leaving ? .14f : .30f));
+    if (leaving) { s.hold = 0; if (s.show <= 0) { s.tab = now; s.deep = shell::depth[now]; s.level[now] = (float)s.deep; s.intro = 0; s.snap = true; } }
+    if (s.titleTab != now) { if ((s.titleA = toward(s.titleA, 0, dt / .10f)) <= 0) { s.titleTab = now; s.level[now] = (float)shell::depth[now]; } } else s.titleA = toward(s.titleA, hidden ? 0.0f : jumping ? .8f : 1.0f, dt / .18f);
+    const int t = s.tab;
+
+    for (int k = 0; k < WORLDS; k++)
+    {
+        const float x = k == now ? 180.0f : k < now ? 180.0f - 26 * (now - k) : 1196.0f - 26 * (4 - k), was = s.railX[k]; const bool jumpy = fabsf(was - x) > 300;
+        if (jumpy) s.open[k] = s.label[k] = 0;                                             // crossing the screen: vanish and reappear, never sweep across the scene
+        s.railX[k] = jumpy ? x : follow(was, x, dt, 13); s.open[k] = toward(s.open[k], k == now ? 1.0f : 0.0f, dt / .18f); s.label[k] = toward(s.label[k], k == now ? 0.0f : 1.0f, dt / .18f);
+    }
+
+    // in and out of pages: one number runs from page to page, and everything that moves goes by it
+    { const float to = (float)shell::depth[t], gap = fabsf(to - s.level[t]); s.level[t] = toward(s.level[t], to, dt * (gap > 1 ? 9 : gap > .5f ? 6.5f : 2 + 9 * gap)); const int d = (int)(s.level[t] + .5f); if (d != s.deep) { s.deep = d; s.snap = true; s.intro = .06f; } }
+    const Page& p = *shell::stack[t][s.deep]; const bool settled = s.deep == shell::depth[t];
+    if (p.state == shell::LOADING) { s.wait += dt; s.intro = 0; s.snap = true; } else { s.wait = 0; if (!leaving) s.intro += dt; }
+
+    // questions, work and short lines from the worker. A question is copied, so that it can fade out while the next one is written
+    const bool asked = shell::asking(); __lwsync();
+    if (asked && s.askSerial != shell::dialog.serial)
+    {
+        s.askSerial = shell::dialog.serial; strcpy_s(s.askText, shell::dialog.text); strcpy_s(s.askYes, shell::dialog.yes); strcpy_s(s.askNo, shell::dialog.no); s.askHoldNeeded = shell::dialog.hold; s.option = shell::dialog.careful ? 1 : 0; s.askHold = 0; heard.ask = true;
+        Lines l; wrap(l, MEDIUM, 22, s.askText, kRoom, 9); s.askH = 24 + l.n * 28.0f; s.optionY = kY0 + s.askH + 8 + s.option * 50;
+    }
+    s.ask = toward(s.ask, asked ? 1.0f : 0.0f, dt / .22f);
+    const bool working = shell::work.on && !asked; s.workFor = working ? s.workFor + dt : 0; if (working) { __lwsync(); strcpy_s(s.workText, shell::work.text); const float part = shell::work.part; s.part = part > 1 ? 1 : part; if (s.work <= 0) s.partSeen = max(0.0f, s.part); s.partSeen = follow(s.partSeen * 1000, max(0.0f, s.part) * 1000, dt, 10) * .001f; }
+    s.work = toward(s.work, working && s.workFor > .25f ? 1.0f : 0.0f, dt / .25f);
+    if (shell::toastLine.serial != s.toastSerial) { s.toastSerial = shell::toastLine.serial; __lwsync(); strcpy_s(s.toastText, shell::toastLine.text); s.toastFor = 2.4f + strlen(s.toastText) * .045f; s.idle = 0; }
+    s.toast = toward(s.toast, s.toastFor > 0 && !hidden ? 1.0f : 0.0f, dt / .25f); s.toastFor -= dt;
+
+    const WORD hit = f.pressed, dir = direction(f); const int page = f.rt > 100 ? 1 : f.lt > 100 ? -1 : 0;
+    const bool any = (hit & ~XINPUT_GAMEPAD_BACK) || dir || page; bool wake = false;
+    if (any || leaving || s.away || asked || working || shell::acting) { wake = s.idle > 20; s.idle = 0; } else s.idle += dt;
+    s.quiet = toward(s.quiet, s.idle > 20 ? 1.0f : 0.0f, dt / (s.idle > 20 ? .8f : .16f)); s.drift = follow(s.drift, s.idle > 3 ? 1.0f : 0.0f, dt, 1.8f);
+    if (!asked && hit & XINPUT_GAMEPAD_LEFT_SHOULDER) s.bump[0] = 1; if (!asked && hit & XINPUT_GAMEPAD_RIGHT_SHOULDER) s.bump[1] = 1;
+    for (int k = 0; k < 2; k++) s.bump[k] = toward(s.bump[k], 0, dt / .25f); s.flash = toward(s.flash, 0, dt / .12f); s.nudge = follow(s.nudge, 0, dt, 16);
+
+    // the pad: a question first, then work that can be stopped, then the list
+    const bool open = !leaving && !wake && !s.away && s.show > .6f, ready = open && !asked && s.ask < .3f && !working && settled && p.state != shell::LOADING && s.intro > .1f;
+    int step = 0; if (dir && dir != s.dir) { s.repeat = .40f; s.heldFor = 0; step = 1; } else if (dir) { s.heldFor += dt; if ((s.repeat -= dt) <= 0) { s.repeat = max(s.repeat + lerp(.12f, .032f, sat((s.heldFor - .6f) / 2.2f)), 0.0f); step = 2; } } s.dir = dir;
+    int turn = 0; if (page && page != s.page) { s.pageRepeat = .38f; turn = 1; } else if (page && (s.pageRepeat -= dt) <= 0) { s.pageRepeat = max(s.pageRepeat + .14f, 0.0f); turn = 1; } s.page = page;
+    int& sel = shell::chosen[t][s.deep]; const int down = dir == XINPUT_GAMEPAD_DPAD_DOWN ? 1 : -1; s.clicked += dt; s.still += dt;
+    if (settled && shell::moved) { s.at += shell::moved; s.scroll += shell::moved; s.top[t][s.deep] = (short)(s.top[t][s.deep] + shell::moved); } if (settled) shell::moved = 0;   // the list changed around the chosen row: the row stays where it is on screen
+    if (asked && open && s.ask > .5f)
+    {
+        const bool must = s.askHoldNeeded && !s.option; if (step == 1) { s.option ^= 1; s.askHold = 0; s.holding = false; heard.move = true; }
+        int answer = 0; if (hit & XINPUT_GAMEPAD_B) answer = 2; else if (hit & XINPUT_GAMEPAD_A) { if (must) s.holding = true; else answer = s.option ? 2 : 1; }
+        if (!(f.held & XINPUT_GAMEPAD_A) || !must) s.holding = false; if (s.holding) { if ((s.askHold += dt / .8f) >= 1) { s.askHold = 1; s.holding = false; answer = 1; } } else s.askHold = toward(s.askHold, 0, dt / .15f);
+        if (answer) { if (answer == 1) heard.select = true; else heard.back = true; s.flash = 1; __lwsync(); shell::dialog.answer = answer; }
+    }
+    else if (working && open)
+    {
+        s.holding = false; if (hit & XINPUT_GAMEPAD_B) { shell::work.cancel = 1; heard.back = true; if (p.state == shell::LOADING) shell::back(t); }
+    }
+    else
+    {
+        if (ready && p.count && (step || turn))                                          // a fresh press wraps round, holding stops at the ends
+        {
+            const int by = turn ? page * ROWS : down * (step == 2 && s.heldFor > 4 && p.count > 100 ? 2 : 1), to = stepFrom(p, sel, by, !turn && step == 1);
+            if (to != sel) { if (turn) s.top[t][s.deep] = (short)(s.top[t][s.deep] + to - sel); sel = to; s.hold = 0; s.holding = false; s.still = 0; if (s.clicked > .06f) { heard.move = true; s.clicked = 0; } }
+        }
+        const Row* c = settled ? shell::current(t) : NULL; const bool hold = c && c->flags & shell::HOLD && !(c->flags & shell::PAGE); bool go = false;
+        if (ready && hit & XINPUT_GAMEPAD_A) { if (hold && shell::label(t, XINPUT_GAMEPAD_A) && !shell::acting) s.holding = true; else if (!hold) go = true; }
+        if (!(f.held & XINPUT_GAMEPAD_A) || !hold || !ready) s.holding = false;
+        if (s.holding) { if ((s.hold += dt / .8f) >= 1) { s.hold = 1; s.holding = false; go = true; } } else if (!shell::acting && !s.away) s.hold = toward(s.hold, 0, dt / .15f);
+        const WORD b = go ? XINPUT_GAMEPAD_A : ready && hit & XINPUT_GAMEPAD_X ? XINPUT_GAMEPAD_X : ready && hit & XINPUT_GAMEPAD_Y ? XINPUT_GAMEPAD_Y : 0;
+        if (b) { if (shell::press(t, b)) { heard.select = true; s.flash = b == XINPUT_GAMEPAD_A ? 1.0f : 0; s.actFor = 0; } else s.nudge = 4; }
+        if (hit & XINPUT_GAMEPAD_B && open && s.ask < .3f) { heard.back = true; if (!shell::back(t)) s.nudge = -7; }   // B with nowhere to go: the bar gives a little
+    }
+    // a button that takes a moment: the other rows let go and the bar fills until the console is done
+    s.actFor = shell::acting || s.away ? s.actFor + dt : 0; const bool sweeping = !asked && (s.away || (shell::acting && s.actFor > .18f && s.work <= 0 && !working)); s.sweep = toward(s.sweep, sweeping ? 1.0f : 0.0f, dt / (sweeping ? .34f : .22f));
+    s.optionY = follow(s.optionY, kY0 + s.askH + 8 + s.option * 50, dt, 36);
+
+    const int n = p.count, view = shell::chosen[t][s.deep]; short& top = s.top[t][s.deep];
+    if (n) { int k = top; k = min(k, view - (view > 0 ? 1 : 0)); k = max(k, view - (ROWS - 2)); top = (short)max(0, min(k, n - ROWS)); }   // one row of the neighbourhood stays visible on both sides
+    if (s.snap) { s.at = (float)view; s.scroll = (float)top; s.still = 0; } else { s.at = glide(s.at, (float)view, dt); s.scroll = glide(s.scroll, (float)top, dt); } s.snap = false;
+    if (n > COUNTED && (s.placeOf != p.rows || s.placeAt != view || s.placeN != n)) { int all = 0, k = 0; for (int i = 0; i < n; i++) if (!(p.rows[i].flags & shell::HEADER)) { all++; if (i <= view) k++; } sprintf_s(s.place, "%d of %d", k, all); s.placeOf = p.rows; s.placeAt = view; s.placeN = n; }
+
+#ifdef TEST_FAKE                                                                         // test builds: say what the pad did
+    { static int a = -1, b = -1, c = -1, d = -1, e = -1; const int st = p.state; if (settled && (a != t || b != s.deep || c != view || d != st || e != shell::systemUi)) { sys::logf("hud: %u tab %d depth %d %s row %d %s%s\n", f.index, t, s.deep, st == shell::LOADING ? "loading" : st == shell::FAILED ? "failed" : "ready", view, n ? p.rows[view].name : "-", shell::systemUi ? " SYSTEM UI" : ""); a = t; b = s.deep; c = view; d = st; e = shell::systemUi; } }
+    LARGE_INTEGER q0, q1, qf; QueryPerformanceCounter(&q0); static float slow, sum; static UINT most;
+#endif
+    out = stream.lock(); used = 0; for (int i = 0; i < PLACES; i++) place_[i].gain = dt / .16f; build(f); stream.unlock(); drawn = used; bringPicture();
+#ifdef TEST_FAKE
+    QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf); { const float ms = (q1.QuadPart - q0.QuadPart) * 1000.0f / qf.QuadPart; if (f.index > 20 && ms > slow) slow = ms; sum += ms; most = max(most, drawn); if (f.index % 300 == 299) { sys::logf("hud: %u of %u vertices, cpu %.2f ms, worst %.2f\n", most, (UINT)MAX_VERTS, sum / 300, slow); sum = slow = 0; most = 0; } }
+#endif
+}
+
+static void draw(const Frame&)                                                           // after post::render, into the 10-bit target
+{
+    if (!drawn) return;
+    dev->SetRenderState(D3DRS_ZENABLE, FALSE); dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE); dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE); dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+    dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE); dev->SetRenderState(D3DRS_HIGHPRECISIONBLENDENABLE, TRUE); dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA); dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA); dev->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+    dev->SetVertexDeclaration(decl); stream.bind(0); dev->SetVertexShader(vs); dev->SetPixelShader(ps); dev->SetTexture(0, atlas); dev->SetTexture(1, sheet);
+    for (int i = 0; i < 2; i++)
+    {
+        dev->SetSamplerState(i, D3DSAMP_MINFILTER, D3DTEXF_LINEAR); dev->SetSamplerState(i, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR); dev->SetSamplerState(i, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+        dev->SetSamplerState(i, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP); dev->SetSamplerState(i, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+    }
+#ifdef TEST_HUD_COST                                                                     // test builds: what one drawing costs, from the time forty take with nothing else on the GPU
+    if (tick % 150 == 149)
+    {
+        LARGE_INTEGER a, b, c, d, q; dev->BlockUntilIdle(); QueryPerformanceCounter(&a); dev->DrawPrimitive(D3DPT_QUADLIST, 0, drawn / 4); dev->BlockUntilIdle(); QueryPerformanceCounter(&b);
+        QueryPerformanceCounter(&c); for (int i = 0; i < 41; i++) dev->DrawPrimitive(D3DPT_QUADLIST, 0, drawn / 4); dev->BlockUntilIdle(); QueryPerformanceCounter(&d); QueryPerformanceFrequency(&q);
+        sys::logf("hud: gpu %.3f ms a frame, %u vertices, tab %d\n", ((d.QuadPart - c.QuadPart) - (b.QuadPart - a.QuadPart)) * 1000.0f / q.QuadPart / 40, drawn, s.tab);
+    }
+#endif
+    dev->DrawPrimitive(D3DPT_QUADLIST, 0, drawn / 4);
+    dev->SetTexture(0, NULL); dev->SetTexture(1, NULL); dev->SetStreamSource(0, NULL, 0, 0); dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+}
+}

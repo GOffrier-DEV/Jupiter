@@ -1,0 +1,69 @@
+// Extra data for the ships module. Writes media/ship_detail.bin and media/ship_jets.bin, previews to build/.
+//   ship_detail.bin  detail normal 256 DXN (tiles over the trim sheet) + mask 512 DXT5 linear, laid over each hull in object space:
+//                    r panel tone and roughness, g wear breakup, b soot and burn blotches, a power of each stretch of deck
+//   ship_jets.bin    the prototype's fighters: count, vertex count, 14 floats each (world, centre, amplitude, frequency, phase, scale), then the hull
+import fs from 'fs'; import path from 'path'; import zlib from 'zlib'; import { fileURLToPath } from 'url';
+const here = path.dirname(fileURLToPath(import.meta.url)), media = path.join(here, '../media'), build = path.join(here, '../build');
+const ex = process.argv[2] || path.join(here, '../../examples');
+fs.mkdirSync(build, { recursive: true });
+const rng = s => () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const sat = x => x < 0 ? 0 : x > 1 ? 1 : x, ss = (a, b, x) => { x = sat((x - a) / (b - a)); return x * x * (3 - 2 * x); }, mix = (a, b, t) => a + (b - a) * t;
+const hash = (x, y) => { let k = Math.imul(x, 374761393) + Math.imul(y, 668265263) | 0; k = Math.imul(k ^ k >>> 13, 1274126177); return ((k ^ k >>> 16) >>> 0) / 4294967296; };
+const noise = (x, y, px, py) => { const i = Math.floor(x), j = Math.floor(y); let a = x - i, b = y - j; a = a * a * (3 - 2 * a); b = b * b * (3 - 2 * b); const w = (q, p) => ((q % p) + p) % p, h = (u, v) => hash(w(u, px), w(v, py)); return mix(mix(h(i, j), h(i + 1, j), a), mix(h(i, j + 1), h(i + 1, j + 1), a), b); };
+const fbm = (u, v, fx, fy, o) => { let s = 0, a = .5, n = 0; for (let i = 0; i < o; i++) { s += a * noise(u * fx, v * fy, fx, fy); n += a; fx *= 2; fy *= 2; a *= .5; } return s / n; };   // u,v in 0..1, wraps both ways
+// ---- blocks, same encoders as bake.mjs
+const bc4 = (v, o, b) => { let hi = 0, lo = 255; for (const q of v) { if (q > hi) hi = q; if (q < lo) lo = q; } b[o] = hi; b[o + 1] = lo; if (hi === lo) return; let bits = 0n; for (let i = 0; i < 16; i++) { const t = Math.round((v[i] - lo) / (hi - lo) * 7), k = t === 7 ? 0 : t === 0 ? 1 : 8 - t; bits |= BigInt(k) << BigInt(3 * i); } for (let i = 0; i < 6; i++) b[o + 2 + i] = Number(bits >> BigInt(8 * i) & 255n); };
+const to565 = c => (Math.round(sat(c[0]) * 31) << 11) | (Math.round(sat(c[1]) * 63) << 5) | Math.round(sat(c[2]) * 31), from565 = v => [(v >> 11) / 31, (v >> 5 & 63) / 63, (v & 31) / 31];
+const bc1 = (px, o, b) => { const m = [0, 1, 2].map(c => px.reduce((s, p) => s + p[c], 0) / 16); let ax = [1, .9, .8]; for (let k = 0; k < 8; k++) { const q = [0, 0, 0]; for (const p of px) { const d = p.map((x, c) => x - m[c]), w = d[0] * ax[0] + d[1] * ax[1] + d[2] * ax[2]; for (let c = 0; c < 3; c++) q[c] += d[c] * w; } const l = Math.hypot(...q); if (l < 1e-9) break; ax = q.map(x => x / l); }
+  let lo = 9, hi = -9; for (const p of px) { const w = p.reduce((s, x, c) => s + (x - m[c]) * ax[c], 0); lo = Math.min(lo, w); hi = Math.max(hi, w); } let A = to565(m.map((v, c) => v + ax[c] * hi)), B = to565(m.map((v, c) => v + ax[c] * lo)); if (A < B) [A, B] = [B, A]; let bits = 0; if (A !== B) { const a = from565(A), z = from565(B), pal = [a, z, a.map((v, c) => (2 * v + z[c]) / 3), a.map((v, c) => (v + 2 * z[c]) / 3)]; px.forEach((p, i) => { let k = 0, bd = 9; pal.forEach((q, j) => { const e = p.reduce((s, x, c) => s + (x - q[c]) ** 2, 0); if (e < bd) { bd = e; k = j; } }); bits |= k << (2 * i); }); } b.writeUInt16LE(A, o); b.writeUInt16LE(B, o + 2); b.writeInt32LE(bits, o + 4); };
+const blocks = (n, size, fn) => { const w = Math.max(1, n + 3 >> 2), b = Buffer.alloc(w * w * size); for (let y = 0; y < w; y++) for (let x = 0; x < w; x++) { const id = []; for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) id.push(Math.min(n - 1, y * 4 + j) * n + Math.min(n - 1, x * 4 + i)); fn(id, (y * w + x) * size, b); } return b; };
+const u8 = v => Math.round(sat(v) * 255), u32 = (...v) => { const b = Buffer.alloc(v.length * 4); v.forEach((x, i) => b.writeUInt32BE(x >>> 0, i * 4)); return b; }, f32 = v => { const b = Buffer.alloc(v.length * 4); v.forEach((x, i) => b.writeFloatBE(x, i * 4)); return b; }, swap16 = b => Buffer.from(b).swap16();
+const half = (s, n) => { const m = n >> 1, o = new Float32Array(m * m); for (let y = 0; y < m; y++) for (let x = 0; x < m; x++) { const a = 2 * y * n + 2 * x; o[y * m + x] = (s[a] + s[a + 1] + s[a + n] + s[a + n + 1]) / 4; } return o; };
+const chain = (planes, n) => { const out = []; for (;;) { out.push({ n, p: planes }); if (n === 1) return out; planes = planes.map(p => half(p, n)); n >>= 1; } };
+const png = (w, h, px, file) => { const raw = Buffer.alloc((w * 3 + 1) * h); for (let y = 0; y < h; y++) px.copy(raw, y * (w * 3 + 1) + 1, y * w * 3, (y + 1) * w * 3); const T = [...Array(256)].map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; }), crc = b => { let c = ~0; for (const x of b) c = T[(c ^ x) & 255] ^ (c >>> 8); return ~c >>> 0; }, ch = (t, d) => { const y = Buffer.concat([Buffer.from(t), d]); return Buffer.concat([u32(d.length), y, u32(crc(y))]); }; fs.writeFileSync(path.join(build, file), Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), ch('IHDR', Buffer.concat([u32(w, h), Buffer.from([8, 2, 0, 0, 0])])), ch('IDAT', zlib.deflateSync(raw)), ch('IEND', Buffer.alloc(0))])); };
+
+// ================================================================ detail normal: small plates, seams, bolts, scratches, dents
+{
+  const N = 256, H = new Float32Array(N * N), r = rng(77), at = (x, y) => (((y % N) + N) % N) * N + ((x % N) + N) % N;
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) H[at(x, y)] = (fbm(x / N, y / N, 6, 6, 3) - .5) * 3.5 + (fbm(x / N, y / N, 64, 64, 2) - .5) * .9;
+  const rows = [0, 40, 64, 116, 148, 204, 228, 256];
+  for (let k = 0; k < rows.length - 1; k++) { const y0 = rows[k], y1 = rows[k + 1]; let x = r() * 60 | 0; const end = x + N; while (x < end) { let w = 26 + (r() * 60 | 0); if (end - x - w < 20) w = end - x; const lift = r() * 1.3; for (let v = y0; v < y1; v++) for (let u = x; u < x + w; u++) { const e = Math.min(u - x, x + w - 1 - u, v - y0, y1 - 1 - v); H[at(u, v)] += e < 1 ? -1.6 : lift + Math.min(e, 2) * .3; }
+    for (const [bx, by] of [[x + 5, y0 + 5], [x + w - 6, y0 + 5], [x + 5, y1 - 6], [x + w - 6, y1 - 6]]) for (let j = -1; j < 2; j++) for (let i = -1; i < 2; i++) H[at(bx + i, by + j)] += i && j ? .5 : 1.1; x += w; } }
+  for (let k = 0; k < 90; k++) { let x = r() * N, y = r() * N; const a = (r() - .5) * .7 + (r() < .2 ? 1.5 : 0), L = 10 + r() * 60, d = .3 + r() * .7; for (let t = 0; t < L; t++) H[at(x + Math.cos(a) * t | 0, y + Math.sin(a) * t | 0)] -= d * Math.sin(t / L * 3.14); }
+  const X = new Float32Array(N * N), Y = new Float32Array(N * N); for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const dx = (H[at(x + 1, y)] - H[at(x - 1, y)]) * .30, dy = (H[at(x, y + 1)] - H[at(x, y - 1)]) * .30, l = 1 / Math.hypot(dx, dy, 1); X[at(x, y)] = -dx * l; Y[at(x, y)] = -dy * l; }
+  var detail = chain([X, Y], N).map(m => ({ n: m.n, b: blocks(m.n, 16, (id, o, b) => { bc4(id.map(i => u8(m.p[0][i] * .5 + .5)), o, b); bc4(id.map(i => u8(m.p[1][i] * .5 + .5)), o + 8, b); }) }));
+}
+// ================================================================ hull mask, u along the ship, v around it
+{
+  const N = 512, P = [0, 1, 2, 3].map(() => new Float32Array(N * N)), r = rng(515);
+  const cells = (p, hmin, hmax, wmin, wmax, f) => { let y = 0; while (y < N) { let h = Math.round(hmin + r() * (hmax - hmin)); if (N - y - h < hmin) h = N - y; let x = r() * wmax | 0; const end = x + N; while (x < end) { let w = Math.round(wmin + r() * (wmax - wmin)); if (end - x - w < wmin) w = end - x; const q = f(); for (let v = y; v < y + h; v++) for (let u = x; u < x + w; u++) p[v * N + u % N] = q; x += w; } y += h; } };
+  cells(P[0], 14, 40, 18, 70, () => r()); const fine = new Float32Array(N * N); cells(fine, 6, 14, 6, 26, () => r());
+  cells(P[3], 8, 12, 20, 52, () => r());
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const i = y * N + x, u = x / N, v = y / N; P[0][i] = sat(P[0][i] * .72 + fine[i] * .28 + (fbm(u, v, 24, 40, 3) - .5) * .25);
+    P[1][i] = ss(.34, .68, fbm(u, v, 24, 24, 4)); P[2][i] = ss(.18, .82, fbm(u, v, 7, 5, 5)); }
+  var mask = chain(P, N).map(m => ({ n: m.n, b: blocks(m.n, 16, (id, o, b) => { bc4(id.map(i => u8(m.p[3][i])), o, b); bc1(id.map(i => [m.p[0][i], m.p[1][i], m.p[2][i]]), o + 8, b); }) }));
+}
+const tex = (kind, lv) => [u32(kind, lv[0].n, lv.length, lv.reduce((a, l) => a + l.b.length, 0)), ...lv.map(l => swap16(l.b))];
+fs.writeFileSync(path.join(media, 'ship_detail.bin'), Buffer.concat([...tex(1, detail), ...tex(3, mask)]));
+{ // previews decoded back out of the blocks
+  const d4 = (b, o, i) => { const A = b[o], B = b[o + 1]; let bits = 0n; for (let k = 0; k < 6; k++) bits |= BigInt(b[o + 2 + k]) << BigInt(8 * k); const v = Number(bits >> BigInt(3 * i) & 7n); return v === 0 ? A : v === 1 ? B : A > B ? ((8 - v) * A + (v - 1) * B) / 7 : A; };
+  const d1 = (b, o, i) => { const p = from565(b.readUInt16LE(o)), q = from565(b.readUInt16LE(o + 2)), s = b.readUInt32LE(o + 4) >>> (2 * i) & 3; return p.map((v, c) => s === 0 ? v : s === 1 ? q[c] : s === 2 ? (2 * v + q[c]) / 3 : (v + 2 * q[c]) / 3); };
+  const W = 1024, px = Buffer.alloc(W * 1024 * 3), put = (x, y, c) => c.forEach((v, k) => { px[(y * W + x) * 3 + k] = u8(v); });
+  for (let y = 0; y < 512; y++) for (let x = 0; x < 512; x++) { const o = ((y >> 2) * 128 + (x >> 2)) * 16, i = (y & 3) * 4 + (x & 3), c = d1(mask[0].b, o + 8, i), a = d4(mask[0].b, o, i) / 255; put(x, y, [c[0], c[0], c[0]]); put(x + 512, y, [c[1], c[1], c[1]]); put(x, y + 512, [c[2], c[2], c[2]]);
+    if (0) put(0, 0, [a, a, a]); const X = x % 256, Y = y % 256, q = ((Y >> 2) * 64 + (X >> 2)) * 16, j = (Y & 3) * 4 + (X & 3), nx = d4(detail[0].b, q, j) / 127.5 - 1, ny = d4(detail[0].b, q + 8, j) / 127.5 - 1, l = Math.max(0, nx * -.6 + ny * -.5 + .62 * Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny))); put(x + 512, y + 512, y < 256 ? [l, l, l] : [a, a, a]); }
+  png(W, 1024, px, 'preview_ship_detail.png');
+}
+// ================================================================ fighters, by running the prototype's own code
+const read = f => fs.readFileSync(path.join(ex, f), 'utf8'), eng = read('shared/engine.js'), html = read('warfront.html'), cut = (s, a, b) => { const i = s.indexOf(a), j = s.indexOf(b, i); if (i < 0 || j < 0) throw new Error('prototype changed: ' + a); return s.slice(i, j); };
+const V = { sub: (a, b) => a.map((v, i) => v - b[i]), add: (a, b) => a.map((v, i) => v + b[i]), mul: (a, s) => a.map(v => v * s), norm: a => { const l = Math.hypot(...a) || 1; return a.map(v => v / l); }, rng };
+const proto = new Function('V', 'const {sub,add,mul,norm}=V,dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];' + cut(eng, 'const mix=(a,b,t)', '// order matches') + cut(eng, 'const PLANETS=[', 'function create') + 'const cfg={unit:' + html.match(/unit:([\d.]+)/)[1] + ',' + html.match(/shots:\[[^\]]*\]/)[0] + '};' + cut(eng, ' const rot=(ax,a)', ' // ---- cameras') + cut(eng, ' function shotCam', ' const cams=') + 'const cams=cfg.shots.map((s,i)=>shotCam(s,i));' + cut(eng, ' const place=', ' const groups=') + 'return {place,PLANETS,unit:cfg.unit};')(V);
+const win = {}; new Function('window', 'Jupiter', read('shared/war.js'))(win, V);
+const war = new Function('War', cut(html, 'const {DATA', 'const horror=').replace(/const \{DATA,\$,legend\}=UI,/, 'const ') + 'return war;')(win.War);
+let jets; war.build({ place: proto.place, unit: proto.unit, PLANETS: proto.PLANETS, addLive(name, args, list) { if (name === 'fighter') jets = list; } });
+const mod = {}; new Function('window', read('shared/models.js'))(mod); const M = mod.JModels.fighter ? mod.JModels : mod.JModels.M, g = M.fighter(), nv = g.p.length / 3, POS = 1.4, S16 = v => Math.round(Math.max(-1, Math.min(1, v)) * 32767);
+let ext = 0; for (const v of g.p) ext = Math.max(ext, Math.abs(v)); if (ext > POS) throw new Error('fighter larger than the vertex range: ' + ext);
+const half16 = v => { const i = new Uint32Array(new Float32Array([v]).buffer)[0], e = (i >>> 23 & 255) - 112; return e <= 0 ? i >>> 16 & 0x8000 : i >>> 16 & 0x8000 | e << 10 | i >>> 13 & 1023; }, dec3 = v => { const q = v.map(x => Math.round(Math.max(-1, Math.min(1, x)) * 511) & 1023); return (q[0] | q[1] << 10 | q[2] << 20) >>> 0; };
+const vb = Buffer.alloc(nv * 20); for (let i = 0; i < nv; i++) { const p = [0, 1, 2].map(k => g.p[i * 3 + k]), n = [0, 1, 2].map(k => g.n[i * 3 + k]), o = i * 20; let t = Math.abs(n[2]) < .8 ? [0, 0, 1] : [1, 0, 0]; const d = t.reduce((s, x, k) => s + x * n[k], 0); t = V.norm(t.map((x, k) => x - n[k] * d)); const b = [n[1] * t[2] - n[2] * t[1], n[2] * t[0] - n[0] * t[2], n[0] * t[1] - n[1] * t[0]], dt = (a, c) => a[0] * c[0] + a[1] * c[1] + a[2] * c[2];
+  p.forEach((c, k) => vb.writeInt16BE(S16(c / POS), o + k * 2)); vb.writeInt16BE(S16(.78), o + 6); vb.writeUInt32BE(dec3(n), o + 8); vb.writeUInt32BE(dec3(t), o + 12); vb.writeUInt16BE(half16(dt(p, t) * .16 + .5), o + 16); vb.writeUInt16BE(half16(.53 + dt(p, b) * .09), o + 18); }
+fs.writeFileSync(path.join(media, 'ship_jets.bin'), Buffer.concat([u32(jets.length, nv), ...jets.map(j => { const r = proto.PLANETS[j.tab].R * proto.unit; return f32([j.tab, ...j.c, ...j.A.map(a => a * r), ...j.F, ...j.ph, j.s]); }), vb]));
+console.log(`${jets.length} fighters, ${nv} vertices each; ship_detail.bin ${fs.statSync(path.join(media, 'ship_detail.bin')).size}, ship_jets.bin ${fs.statSync(path.join(media, 'ship_jets.bin')).size} bytes`);

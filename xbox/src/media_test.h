@@ -1,0 +1,24 @@
+// Test builds only (TEST_MEDIA_NET): a tiny media server inside the program, so that lists, pictures and films over HTTP can be tried without
+// another machine. It serves game:\testdata and nothing else, to this console only.
+#pragma once
+namespace media_test
+{
+static const struct { const char *file, *mime, *title; } kFile[] = { { "Snaps\\Test card.jpg", "image/jpeg", "Served card" }, { "Snaps\\Fractal.png", "image/png", "Served fractal &amp;amp; caf\xC3\xA9" }, { "Clip wmv9.wmv", "video/x-ms-wmv", "Served film" }, { "Tones\\one.mp3", "audio/mpeg", "Served tone" } };
+static void answer(SOCKET s)
+{
+    char q[4096]; int n = 0; q[0] = 0; for (;;) { const int k = recv(s, q + n, sizeof q - 1 - n, 0); if (k <= 0) return; n += k; q[n] = 0; const char* e = strstr(q, "\r\n\r\n"); if (!e) continue; const char* c = strstr(q, "Content-Length: "); if (!c || n >= (e + 4 - q) + atoi(c + 16)) break; }
+    static char b[8192]; char h[400]; const char* range = strstr(q, "Range: bytes="); if (!range) range = strstr(q, "range: bytes="); sys::logf("TEST server: %.40s %.24s\n", q, range ? range : "");
+    if (!strncmp(q, "POST", 4)) { const bool root = strstr(q, "<ObjectID>0<") != NULL; int m = sprintf_s(b, "<?xml version=\"1.0\"?><s:Envelope><s:Body><u:BrowseResponse><Result>&lt;DIDL-Lite&gt;"); if (root) m += sprintf_s(b + m, sizeof b - m, "&lt;container id=&quot;a&amp;amp;b&quot; childCount=&quot;4&quot;&gt;&lt;dc:title&gt;Everything&lt;/dc:title&gt;&lt;/container&gt;"); else for (int i = 0; i < 4; i++) m += sprintf_s(b + m, sizeof b - m, "&lt;item id=&quot;i%d&quot;&gt;&lt;dc:title&gt;%s&lt;/dc:title&gt;&lt;res protocolInfo=&quot;http-get:*:%s:*&quot; duration=&quot;0:00:40.000&quot;&gt;http://127.0.0.1:8200/%d&lt;/res&gt;&lt;/item&gt;", i, kFile[i].title, kFile[i].mime, i); sprintf_s(b + m, sizeof b - m, "&lt;/DIDL-Lite&gt;</Result><NumberReturned>4</NumberReturned><TotalMatches>%d</TotalMatches></u:BrowseResponse></s:Body></s:Envelope>", root ? 1 : 4); sprintf_s(h, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", strlen(b)); send(s, h, strlen(h), 0); send(s, b, strlen(b), 0); return; }
+    const char* sl = strchr(q, '/'); const int i = sl ? sl[1] - '0' : -1; if (i < 0 || i > 3) return; char p[128]; sprintf_s(p, "game:\\testdata\\%s", kFile[i].file); HANDLE f = CreateFileA(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL); if (f == INVALID_HANDLE_VALUE) return; const DWORD size = GetFileSize(f, NULL); DWORD from = range ? strtoul(range + 13, NULL, 10) : 0, to = size - 1; const char* d = range ? strchr(range + 13, '-') : NULL; if (d && d[1] >= '0' && d[1] <= '9') to = min(size - 1, strtoul(d + 1, NULL, 10));
+    sprintf_s(h, "HTTP/1.1 %s\r\nContent-Type: %s\r\nAccept-Ranges: bytes\r\nContent-Length: %u\r\nContent-Range: bytes %u-%u/%u\r\nConnection: close\r\n\r\n", range ? "206 Partial Content" : "200 OK", kFile[i].mime, to - from + 1, from, to, size); send(s, h, strlen(h), 0);
+    if (strncmp(q, "HEAD", 4)) { SetFilePointer(f, from, NULL, FILE_BEGIN); BYTE* t = new BYTE[32768]; for (DWORD left = to - from + 1; left;) { DWORD g = 0; if (!ReadFile(f, t, min(left, 32768u), &g, NULL) || !g) break; DWORD o = 0; while (o < g) { const int k = send(s, (char*)t + o, g - o, 0); if (k <= 0) { left = g; break; } o += k; } left -= g; } delete[] t; } CloseHandle(f);
+}
+static DWORD WINAPI one(void* p) { answer((SOCKET)p); shutdown((SOCKET)p, SD_BOTH); closesocket((SOCKET)p); return 0; }
+static DWORD WINAPI serve(void*)
+{
+    SOCKET l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); BOOL on = TRUE; setsockopt(l, SOL_SOCKET, 0x5801, (char*)&on, sizeof on); sockaddr_in a; ZeroMemory(&a, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(8200); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); int e = bind(l, (sockaddr*)&a, sizeof a); if (e) { a.sin_addr.s_addr = INADDR_ANY; e = bind(l, (sockaddr*)&a, sizeof a); } const int e2 = listen(l, 4); sys::logf("TEST server: bind %d listen %d error %d\n", e, e2, WSAGetLastError());
+    for (;;) { sockaddr_in w; int n = sizeof w; SOCKET s = accept(l, (sockaddr*)&w, &n); if (s == INVALID_SOCKET) { Sleep(50); continue; } if (w.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) { closesocket(s); continue; } HANDLE h = CreateThread(NULL, 32768, one, (void*)s, CREATE_SUSPENDED, NULL); XSetThreadProcessor(h, 3); ResumeThread(h); CloseHandle(h); }
+}
+static void start() { static bool on; if (on || !media_net::ready()) return; on = true; HANDLE h = CreateThread(NULL, 32768, serve, NULL, CREATE_SUSPENDED, NULL); XSetThreadProcessor(h, 3); ResumeThread(h); CloseHandle(h); Sleep(300); }
+static void add() { media_net::Server& s = media_net::server[media_net::serverCount++]; strcpy_s(s.name, "Test server"); strcpy_s(s.url, "/control"); s.ip.s_addr = htonl(INADDR_LOOPBACK); s.port = htons(8200); }
+}

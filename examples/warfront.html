@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Warfront</title>
+<link rel="stylesheet" href="shared/fonts.css"><link rel="stylesheet" href="shared/base.css">
+<style>
+:root{--ink:#ECEFE8;--hot:#E8974E;--face:'Oxanium',sans-serif}
+</style></head><body><div id="stage"><canvas id="gl"></canvas><div id="ui"></div><p id="toast" role="status"></p><div id="load"><p>Forming the worlds</p><div><i></i></div></div></div>
+<script src="shared/shaders.js"></script><script src="shared/models.js"></script><script src="shared/pyro.js"></script><script src="shared/ships.js"></script><script src="shared/suit.js"></script><script src="shared/rig.js"></script><script src="shared/engine.js"></script><script src="shared/war.js"></script><script src="shared/horror.js"></script><script src="shared/ui.js"></script><script src="shared/rack.js"></script>
+<script>
+// The war is still going on around every world, it is being lost, and the worlds are not what they seem.
+// H, or a right-stick click, sets off this world's event for review.
+const {DATA,$,legend}=UI,A=[.12,1.2,.05],B=[.05,-1.5,-.08];
+const war=War({strikes:true,heat:1.35,big:[5.5,4.5],first:.6,kick:1.5,jx:.38,fighters:9,fleets:[
+ [[.10,.50,.95,[.16,1.05,-.1],.31],[.74,-.46,1.4,[.05,-1.35,.1],.22],[-.12,.86,2,A,.15]],
+ [[.12,.50,1.0,[.2,1.3,.15],.30],[.80,.70,1.7,B,.16],[.02,-.70,1.4,A,.17]],
+ [[.14,.40,.95,[.12,1.1,.05],.33],[.66,.74,1.6,A,.17],[.62,-.50,1.3,B,.21]],
+ [[.12,.46,1.0,[.1,1.2,-.1],.32],[.84,-.60,1.7,B,.16]],
+ [[.12,.46,.95,[.14,1.15,.1],.32],[.82,.72,1.6,B,.17],[.44,-.76,1.4,A,.18]]]});
+const horror=Horror();
+const fleet=(a,t,l)=>l.map(([x,y,z,e,s,k])=>a.place(t,x,y,z,e,s,{mt:'ship',sc:3,k:k??1}));
+const cfg={close:true,unit:.5,foc:13,shake:.6,debris:520,scatter:44,dust:230,dustCol:[1,.55,.3],sun:[3.0,2.45,2.0],nebA:[.16,.09,.06],nebB:[.05,.08,.12],volume:.18,grade:{expo:1.05,sat:.95,vig:.35,con:.25,split:.15,flare:.10,ca:.002,grain:.022,lift:[.02,.03,.04],bloom:.075},
+ shots:[{az:-1.28,el:.15,d:2.30,x:.60,y:-.02,fov:.55,roll:.16,face:.12},{az:-1.45,el:.20,d:2.15,x:.60,y:-.10,fov:.55,roll:-.12,face:.55},{az:-1.80,el:.10,d:1.95,x:.64,y:-.22,fov:.55,roll:.14},{az:-1.30,el:.08,d:2.10,x:.60,y:.06,fov:.55,roll:-.08,face:.45},{az:-1.62,el:.06,d:1.98,x:.62,y:-.14,fov:.55,roll:-.10}],
+ horror,arrive(a){war.land();horror.arrive(a);},scare(a){horror.fire(a);},
+ build(a){a.war=war;war.build(a);horror.build(a);
+  const wreck=(t,x,y,z,e,s)=>a.place(t,x,y,z,e,s,{mt:'ship',sc:3,k:0});
+  a.add('ship',[4,1],[wreck(0,.02,-.62,.8,[.5,.8,.7],.20),wreck(3,-.02,-.66,.9,[.4,.9,.8],.22),wreck(1,.86,-.62,.8,[.7,.5,.4],.17)]);
+  a.add('ship',[4,2],[wreck(0,.24,-.84,.95,[-.4,1.9,.3],.20),wreck(2,.02,-.60,.8,[-.3,1.5,.6],.22),wreck(4,.10,-.10,2.2,[-.5,1.2,.7],.18)]);
+  a.add('carcass',[],[a.place(3,-.30,.16,2.9,[.35,1.9,.3],.20,{mt:'bone',sc:2.2})]);
+  // the dead: a few close enough to see properly, the rest lost in the wreckage
+  const R=Jupiter.rng(8),b=[],near=[[.06,.16,.50,.050],[.74,-.40,.56,.052],[.02,-.52,.62,.042]];for(let t=0;t<5;t++)for(let i=0;i<7;i++){const q=near[i]||[-.05+1.0*R(),-.7+1.5*R(),.7+R()*.7,.026];b.push(a.place(t,q[0]+(R()-.5)*.14,q[1]+(R()-.5)*.14,q[2],[R()*6,R()*6,R()*6],q[3],{mt:'suit',w:.04+R()*.13,ax:Jupiter.norm([R()-.5,R()-.5,R()-.5])}));}a.add('body',[],b);},
+ tick(a,dt){horror.tick(a,dt);war.tick(a,dt);}};
+UI.boot(cfg,UI.rack());
+</script></body></html>
