@@ -14,10 +14,10 @@ long XOnlineSetupUserBuffer(DWORD ordinal, DWORD index, DWORD, DWORD, BYTE* cont
 
 namespace prof
 {
-// Game texts use typographic marks the interface font lacks: write them plainly instead of '?'
+// Game texts use typographic marks the interface font lacks or shows small: write them plainly. The rest as in text.h
 static void narrow(char* to, int cap, const WCHAR* from)
 {
-    int n = 0; for (; from && *from && n + 1 < cap; from++) { const WCHAR c = *from; if (c == 0x2122 || c == 0x200B || c == 0xFEFF) continue; to[n++] = c == 0x2018 || c == 0x2019 ? '\'' : c == 0x201C || c == 0x201D ? '"' : c == 0x2013 || c == 0x2014 ? '-' : c == 0x2026 ? '.' : c == 0xA0 || c == 0x202F || c < 32 ? ' ' : c == 0x153 ? 'o' : c < 256 ? (char)c : '?'; } to[n] = 0;
+    WCHAR w[512]; int k = 0; for (; from && *from && k < 511; from++) { const WCHAR c = *from; if (c == 0x2122 || c == 0x200B || c == 0xFEFF) continue; w[k++] = c == 0x2018 || c == 0x2019 ? '\'' : c == 0x201C || c == 0x201D ? '"' : c == 0x2013 || c == 0x2014 ? '-' : c == 0x2026 ? '.' : c == 0xA0 || c == 0x202F || c < 32 ? ' ' : c == 0x153 ? 'o' : c; } w[k] = 0; letters::fromWide(to, cap, w);
 }
 enum { DASH = 0xFFFE07D1, NO_USER = 0xff };
 static bool online(DWORD u) { return u < 4 && XUserGetSigninState(u) == eXUserSigninState_SignedInToLive; }

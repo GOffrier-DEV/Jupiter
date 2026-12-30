@@ -22,10 +22,10 @@ struct Facts { DWORD type, title, media, version; BYTE disc, discs, kinect;     
 static bool put(char* to, int cap, int& n, int c)                                        // one character of a name; trade marks go, typographic signs become plain ones
 {
     if (c == 0x2122 || c == 0xAE || c == 0xA9) return true; if (c == 0xA0 || c == 9 || c == 10 || c == 13) c = ' '; if (c == 0x2018 || c == 0x2019) c = '\''; if (c == 0x2013 || c == 0x2014) c = '-'; if (c == 0x201C || c == 0x201D) c = '"';
-    if (c == ' ' && (!n || to[n - 1] == ' ')) return true; if (n + 1 >= cap) return false; to[n++] = c < 32 || c > 255 ? '?' : (char)c; return true;
+    if (c == ' ' && (!n || to[n - 1] == ' ')) return true; return c < 32 || letters::add(to, n, cap, c);
 }
 static void close(char* to, int n) { while (n && to[n - 1] == ' ') n--; to[n] = 0; }
-static void tidy(char* to, int cap, const WCHAR* from, int most) { int n = 0; for (int i = 0; i < most && from[i] && put(to, cap, n, from[i]); i++); close(to, n); }
+static void tidy(char* to, int cap, const WCHAR* from, int most) { int n = 0; for (int i = 0; i < most && from[i]; i++) { int c = from[i]; if (c >= 0xD800 && c < 0xDC00 && i + 1 < most && from[i + 1] >= 0xDC00 && from[i + 1] < 0xE000) c = 0x10000 + ((c - 0xD800) << 10) + (from[++i] - 0xDC00); if (!put(to, cap, n, c)) break; } close(to, n); }
 static void tidy8(char* to, int cap, const BYTE* s, int size)                            // UTF-8
 {
     int n = 0; for (int i = 0; i < size && s[i];) { int c = s[i++], more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0; if (more) c &= 0x3F >> more; while (more-- && i < size) c = c << 6 | (s[i++] & 63); if (!put(to, cap, n, c)) break; } close(to, n);

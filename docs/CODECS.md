@@ -1,29 +1,66 @@
 # What Jupiter plays
 
-Two things decode: the **console** itself, and the **FFmpeg plugin**, which adds what the console lacks. The plugin is optional; without it only the console's column applies.
+Two things decode: the **console** itself, and the **FFmpeg plugin**, which has its own film engine and adds what the console lacks. The plugin is optional; without it only the console's column applies.
 
 "Checked" means tried on a console, not just expected to work. An empty field means nobody has tried it yet.
 
 ## Films: picture
 
-The picture is always decoded by the console. The plugin can open more kinds of file, but it adds no picture formats.
+A film is first offered to the plugin's film engine, which decodes picture and sound itself. What the engine refuses goes to the console's own player without a message; there the plugin can still open the file and decode the sound. If that player cannot show it either, Jupiter says that the format isn't supported. Films from a media server always go to the console's player.
 
-| Picture format | Containers the console opens | Containers the plugin adds | Checked |
-|---|---|---|---|
-| H.264 / AVC | MP4, M4V, MOV | MKV, TS, AVI and any other the plugin reads | yes: MP4, MOV, MKV, TS |
-| MPEG-4 Part 2 (DivX 5 and newer, Xvid) | AVI, MP4, M4V, MOV | MKV and others | yes: AVI, MP4 |
-| WMV 9, VC-1 (WMV3, WVC1, WMVA) | WMV, ASF | none | yes: WMV |
-| WMV 7, WMV 8 | WMV, ASF | none | |
-| MPEG-2 | MPG, MPEG, VOB | none | yes: MPG |
-| H.265 / HEVC, VP8, VP9, AV1, Theora, MPEG-1, Motion JPEG, ProRes, DivX 3 and all others | none | none | they don't play |
+| Picture format | Plugin's film engine | Console's player | Checked: engine | Checked: console's player |
+|---|---|---|---|---|
+| H.264 / AVC, 8 bit, 4:2:0, progressive | yes | MP4, M4V, MOV; with the plugin MKV, TS, AVI and others | yes: MKV, MP4 | yes: MP4, MOV, MKV, TS |
+| H.264, 8 bit, interlaced as separate fields (PAFF) | yes, up to 1920 x 1080 | not known | yes: MKV | |
+| H.264, 8 bit, interlaced with MBAFF | up to 720 x 576; larger ones are refused, too slow | not known | yes: 720 x 576 in MKV; 1280 x 720 and 1920 x 1080 refused as expected | |
+| H.264, 10 bit, 4:2:0, progressive | yes; may be too slow above 30 pictures per second | no | yes: 640 x 360 in MKV | |
+| H.264, 10 bit interlaced, 4:2:2 or 4:4:4 | refused | no | | |
+| MPEG-2, 4:2:0 and 4:2:2, progressive and interlaced | yes | MPG, MPEG, VOB | yes: MPG, MKV, interlaced too; 4:2:2: the decoder alone | yes: MPG |
+| MPEG-1 | yes | no | | |
+| WMV 9, VC-1 (WMV3, WVC1, WMVA), progressive | yes; above 1280 x 720 on the graphics chip | WMV, ASF | yes: MKV; on the graphics chip only the first film after a start, later ones on a PC only | yes: WMV |
+| VC-1, interlaced | yes, on the processor | not known | yes: MKV | |
+| WMV 7 | yes | WMV, ASF | yes: MKV | |
+| WMV 8 | yes | WMV, ASF | the decoder alone | |
+| MPEG-4 Part 2 (DivX 5 and newer, Xvid) | refused | AVI, MP4, M4V, MOV; with the plugin MKV and others | | yes: AVI, MP4 |
+| H.265 / HEVC, VP8, VP9, AV1, Theora, Motion JPEG, ProRes, DivX 3 and all others | refused | no | | they don't play |
 
-Jupiter lists files ending in `wmv asf mp4 m4v mov avi divx xvid mkv mpg mpeg ts vob`. Files the plugin has to open can be sped up forwards but not backwards. Subtitles, chapters and a choice of sound track are not supported: the first track FFmpeg considers best plays. A file can't be larger than 4 GB, because the console's file system can't hold a larger one.
+The engine opens every container the plugin reads. It was checked on a console in a test program that loads the finished plugin. "The decoder alone" means that only the picture decoder ran there, without a container, sound or screen.
 
-## H.264: the limits
+The graphics chip does most of the work for H.264, and for progressive VC-1 and WMV 9 above 1280 x 720. MPEG-1, MPEG-2, WMV 7, WMV 8 and interlaced VC-1 are decoded on the processor.
 
-The console's H.264 decoder is a Microsoft system module, `dash.ExtraAVCodecs.xex`, used through the Media Foundation film player in the Xbox 360 SDK. It is **not** the Windows decoder of the same family, and the limits differ a lot:
+Interlaced films become smooth by themselves in the engine: the graphics chip makes the missing lines with FFmpeg's bwdif filter, and 25 or 30 pictures per second become 50 or 60. Progressive pictures stay as they are. The plugin's settings can switch it off.
 
-| | Xbox 360 decoder (what Jupiter uses) | Windows Media Foundation decoder, for comparison |
+Jupiter lists files ending in `wmv asf mp4 m4v mov avi divx xvid mkv mpg mpeg ts vob`. A file can't be larger than 4 GB, because the console's file system can't hold a larger one.
+
+| | Plugin's film engine | Console's player |
+|---|---|---|
+| Subtitles | inside the file: text, ASS with its styles, positions and fonts, DVD and Blu-ray pictures. Separate files such as .srt: no | no |
+| Sound track | can be chosen | the one FFmpeg considers best |
+| Faster forwards and backwards | both | both; only forwards in files the plugin opens |
+| Chapters | no | no |
+
+### Not in 1.3, planned for later
+
+HEVC, AV1, H.264 with MBAFF in 1080i, and subtitles in separate .srt files.
+
+### How fast the engine is
+
+Measured on a console at 1920 x 1080, on a screen with 60 refreshes per second:
+
+| Film | Result |
+|---|---|
+| H.264 High, 60 pictures per second, 20 Mbit/s | 59 per second over 3 seconds, none dropped |
+| MPEG-2, 60 pictures per second, 40 and 80 Mbit/s | all 1680 pictures shown, in an earlier test player |
+| VC-1, 24 pictures per second, 20 to 24 Mbit/s | none dropped, in an earlier test player |
+| WMV 7, 60 pictures per second, 20 Mbit/s | too slow: about 36 per second |
+
+The largest picture is 1920 x 1088. A plugin built with `-WithoutFastFilter` reaches only about 30 pictures per second with H.264 at 1080p.
+
+## H.264: the limits of the console's player
+
+These limits hold without the plugin, for films from a media server and for what the engine refuses. The console's H.264 decoder is a Microsoft system module, `dash.ExtraAVCodecs.xex`, used through the Media Foundation film player in the Xbox 360 SDK. It is **not** the Windows decoder of the same family, and the limits differ a lot:
+
+| | Xbox 360 decoder (the console's player) | Windows Media Foundation decoder, for comparison |
 |---|---|---|
 | Profiles | Baseline, Main, High [1][2] | Baseline, Main, High [3] |
 | Highest level | **4.1** [1][2] | 5.1 [3] |
@@ -37,17 +74,17 @@ The console's H.264 decoder is a Microsoft system module, `dash.ExtraAVCodecs.xe
 | Sound next to it | Dolby Digital; everything else needs the plugin, 5.1 too | separate decoder |
 | Graphics chip | does most of the work: transforms, prediction, motion compensation, deblocking. The processor does the entropy decoding [2] | DXVA 2 where there is one [3] |
 
-What this means for your files:
+What this means for your files in the console's player:
 
 - **Plays well:** 1080p at 23.976, 24, 25 or 30 frames per second, 720p up to 60, High profile level 4.1 or lower, 8 bit. Checked with a 1920 x 1080 film at 24 frames per second and 9.7 Mbit/s: no picture dropped, no refresh missed.
-- **Stutters:** 1080p at 50 or 60 frames per second.
-- **Doesn't play:** 10 bit ("Hi10P", common for anime), 4:2:2, 4:4:4, and anything larger than 1080p, 4K included.
+- **Stutters:** 1080p at 50 or 60 frames per second. The plugin's engine is faster, see above.
+- **Doesn't play:** 10 bit ("Hi10P", common for anime; the plugin's engine plays it), 4:2:2, 4:4:4, and anything larger than 1080p, 4K included.
 
 A level written into a file is only a label. A file marked 5.1 may still play if its size and speed stay inside the limits above, but that hasn't been checked.
 
 To make a file fit: `ffmpeg -i in.mkv -c:v libx264 -profile:v high -level 4.1 -pix_fmt yuv420p -vf "scale='min(1920,iw)':-2,fps=30" -maxrate 10M -bufsize 20M -c:a aac out.mp4`
 
-### Other picture formats
+### Other picture formats in the console's player
 
 | Format | What Microsoft tested on the Xbox 360 [1] |
 |---|---|

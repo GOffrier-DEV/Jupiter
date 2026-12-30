@@ -30,7 +30,7 @@ static Plugin all[MOST]; static Page_ pages[PAGES]; static Setting sets[SETTINGS
 #define PLUGINS_DATA "game:\\"
 #endif
 static const char* const kFolder = "game:\\plugins"; static const char* const kList = PLUGINS_DATA "plugins.ini";
-typedef char SameRow[sizeof(JupiterRow) == sizeof(shell::Row) && offsetof(JupiterRow, data) == offsetof(shell::Row, data) && offsetof(JupiterRow, id) == offsetof(shell::Row, id) && offsetof(JupiterRow, image) == offsetof(shell::Row, image) ? 1 : -1];   // plugins write our rows directly
+static JupiterRow lent[shell::MAX_ROWS];                                                 // a plugin gets its page's rows here, with shorter names than ours hold
 
 // ---- plugins.ini: one line for every plugin that is not simply on: Name=off, Name=fault and what the file was like, and Name=starting while it starts (starting2 the second time in a row: one start that was cut off, by switching the console off for example, is no reason to give a plugin up)
 static char listText[4096]; static bool unsaved;                                          // unsaved: the file could not be written, stamp() tries again
@@ -112,7 +112,7 @@ static int hListen(void* self, void (*fn)(int, int, const char*, void*), void* u
 static int hIdle(void* self, int (*fn)(void*), void* user) { SELF; (void)me; p.idleUser = user; p.idle = fn; return 1; }
 static JupiterRow* hAdd(JupiterView* v, const char* name, const char* detail)
 {
-    if (v->count >= shell::MAX_ROWS) return &v->rows[shell::MAX_ROWS - 1]; JupiterRow& r = v->rows[v->count++]; ZeroMemory(&r, sizeof r); r.image = -1; strncpy_s(r.name, name, _TRUNCATE); strncpy_s(r.detail, detail, _TRUNCATE); return &r;
+    if (v->count >= shell::MAX_ROWS) return &v->rows[shell::MAX_ROWS - 1]; JupiterRow& r = v->rows[v->count++]; ZeroMemory(&r, sizeof r); r.image = -1; letters::copy(r.name, sizeof r.name, name); letters::copy(r.detail, sizeof r.detail, detail); return &r;
 }
 static void hLog(void* self, const char* t) { SELF; (void)me; sys::logf("[%s] %s\n", p.file, t); }
 static void hToast(void*, const char* t) { shell::toast("%s", t); }
@@ -136,6 +136,7 @@ static bool keep(int me)
     for (int i = 0; i < SETTINGS; i++) if (sets[i].owner == me && n < 32000) n += sets[i].d.kind == JUPITER_TEXT ? _snprintf_s(t + n, 32768 - n, _TRUNCATE, "%s=%s\r\n", sets[i].key, sets[i].text) : _snprintf_s(t + n, 32768 - n, _TRUNCATE, "%s=%d\r\n", sets[i].key, sets[i].value);
     char q[PATH]; settingsPath(p, q); CreateDirectoryA(p.folder, NULL); const bool ok = replaceFile(q, t, (DWORD)n); free(p.saved); p.saved = t; if (!ok) shell::toast("The settings of %s could not be saved", p.name); return ok;
 }
+static void (*settled)(const char* key);                                                 // the user changed a setting of a plugin
 static bool changed(int me, const char* key) { const bool ok = keep(me); Plugin& p = all[me]; p.stale = 1; if (p.hear) { Call c = make(Call::HEAR, me); c.event = JUPITER_EVENT_SETTING; c.what = key; call(c); } return ok; }
 static int hSetNumber(void* self, const char* key, int v) { SELF; Setting* s = ours(p, "setNumber") ? find(me, key) : NULL; if (!s || s->d.kind == JUPITER_TEXT || v < s->d.low || v > s->d.high) return 0; if (s->value == v) return 1; s->value = v; return keep(me); }
 static int hSetText(void* self, const char* key, const char* v) { SELF; Setting* s = ours(p, "setText") ? find(me, key) : NULL; if (!s || s->d.kind != JUPITER_TEXT || strpbrk(v, "\r\n")) return 0; strncpy_s(s->text, v, _TRUNCATE); return keep(me); }
@@ -145,15 +146,16 @@ static int hWrite(void* self, const char* path, const void* b, DWORD n) { SELF; 
 static int hTab(void*) { return shell::front; }
 
 // ---- loading
-static void stop(int i, State next)
+static bool dropFilms(int i); static bool stop(int i, State next)                          // false: a film is still busy, nothing was changed
 {
-    Plugin& p = all[i]; dropDecoders(i); if (p.state == ON_ && p.info) { Call c = make(Call::STOP, i); if (!call(c)) return; } forget(i); if (p.module && p.state != FAULT) { FreeLibrary(p.module); p.module = NULL; } p.info = NULL; free(p.saved); p.saved = NULL; p.state = next; p.why[0] = 0; for (int t = 0; t < WORLDS; t++) shell::refresh(t);
+    Plugin& p = all[i]; if (p.module && p.state != FAULT && !dropFilms(i)) return false; dropDecoders(i); if (p.state == ON_ && p.info) { Call c = make(Call::STOP, i); if (!call(c)) return true; } forget(i); if (p.module && p.state != FAULT) { FreeLibrary(p.module); p.module = NULL; } p.info = NULL; free(p.saved); p.saved = NULL; p.state = next; p.why[0] = 0; for (int t = 0; t < WORLDS; t++) shell::refresh(t); return true;
 }
-static bool refuse(int i, const char* why) { Plugin& p = all[i]; sys::logf("PLUGIN %s: %s\n", p.file, why); stop(i, REFUSED); strncpy_s(p.why, why, _TRUNCATE); mark(p, NULL); return false; }
+static bool refuse(int i, const char* why) { Plugin& p = all[i]; sys::logf("PLUGIN %s: %s\n", p.file, why); if (!stop(i, REFUSED)) { dropDecoders(i); p.state = REFUSED; } strncpy_s(p.why, why, _TRUNCATE); mark(p, NULL); return false; }
 static bool said(const char* s) { return s && *s; }
 static bool start(int i)
 {
-    Plugin& p = all[i]; if (p.module) return refuse(i, "Restart Jupiter to load it again"); const DWORD t = GetTickCount(); Xex x; if (!readXex(p.path, x)) return refuse(i, "This is not a program file"); if (!x.isDll()) return refuse(i, "This is a program, not a plugin"); { char was[24] = ""; lookUp(listText, p.file, was, sizeof was); mark(p, !strcmp(was, "starting") ? "starting2" : "starting"); moment("plugin"); }
+    Plugin& p = all[i]; if (p.module) { strcpy_s(p.why, "Restart Jupiter to load it again"); return false; }   // it was kept after a fault, because something may still point into it: a second try must not free it
+     const DWORD t = GetTickCount(); Xex x; if (!readXex(p.path, x)) return refuse(i, "This is not a program file"); if (!x.isDll()) return refuse(i, "This is a program, not a plugin"); { char was[24] = ""; lookUp(listText, p.file, was, sizeof was); mark(p, !strcmp(was, "starting") ? "starting2" : "starting"); moment("plugin"); }
     ZeroMemory(&p.host, sizeof p.host); JupiterHost& h = p.host; h.size = sizeof h; h.api = JUPITER_API; h.self = &p; h.version = JUPITER_VERSION; h.folder = p.folder; h.page = hPage; h.setting = hSetting; h.listen = hListen; h.idle = hIdle; h.add = hAdd; h.log = hLog; h.toast = hToast; h.refresh = hRefresh; h.ask = hAsk; h.progress = hProgress;
     h.progressEnd = hProgressEnd; h.keyboard = hKeyboard; h.image = hImage; h.launch = hLaunch; h.number = hNumber; h.text = hText; h.setNumber = hSetNumber; h.setText = hSetText; h.read = hRead; h.release = hRelease; h.write = hWrite; h.tab = hTab; h.decoder = hDecoder; h.films = hFilms; h.mf = mfParts; h.speakers = hSpeakers;
     p.module = LoadLibrary(p.path); if (!p.module && GetLastError() == ERROR_INVALID_ADDRESS) { char q[PATH]; strcpy_s(q, p.path); q[strlen(q) - 4] = 0; strcat_s(q, ".alt.xex"); if (exists(q)) p.module = LoadLibrary(q); else SetLastError(ERROR_INVALID_ADDRESS); }   // its place in memory is taken: the same plugin, linked for another one
@@ -173,7 +175,7 @@ static void found(const char* path, const char* file, const Entry& e)
     }
     if (!CompareFileTime(&p.time, &e.time) && p.size == (DWORD)e.size) return; if (CompareFileTime(&p.pending, &e.time) || p.size != (DWORD)e.size) { p.pending = e.time; p.size = (DWORD)e.size; p.calm = 0; return; } if (++p.calm < 2) return;   // it may still be on its way: two quiet looks first
     if (p.state == ON_ && filmsBusy()) return;                                           // a film runs with it: afterwards
-    p.time = e.time; if (p.state == OFF || p.module && p.state == FAULT) return; sys::logf("PLUGIN %s changed\n", p.file); if (p.state == ON_) stop(at, OFF); if (p.state != FAULT || !p.module) start(at);
+    const bool was = p.state == ON_; if (was && !stop(at, OFF)) return; p.time = e.time; if (p.state == OFF && !was || p.module && p.state == FAULT) return; sys::logf("PLUGIN %s changed\n", p.file); if (p.state != FAULT || !p.module) start(at);
 }
 static int look()                                                                        // new, changed and vanished files. Cheap enough for once a second: a folder with a handful of entries
 {
@@ -183,7 +185,7 @@ static int look()                                                               
         char q[PATH], f[PATH]; Entry e = l.v[i]; if (!join(q, kFolder, e.name)) continue; if (e.folder) { _snprintf_s(f, sizeof f, _TRUNCATE, "%s\\%s.xex", q, e.name); WIN32_FILE_ATTRIBUTE_DATA d; if (!GetFileAttributesExA(f, GetFileExInfoStandard, &d)) continue; e.size = d.nFileSizeLow; e.time = d.ftLastWriteTime; found(f, e.name, e); } else if (isXex(e.name) && !strstr(e.name, ".alt.")) found(q, e.name, e); else continue;
         for (int k = 0; k < MOST; k++) { char m[48]; strncpy_s(m, e.name, _TRUNCATE); if (!e.folder && isXex(m)) m[strlen(m) - 4] = 0; if (all[k].state != NONE && !_stricmp(all[k].file, m)) seen[k] = true; }
     }
-    for (int k = 0; k < MOST; k++) if (all[k].state != NONE) { if (seen[k]) n++; else { sys::logf("PLUGIN %s is gone\n", all[k].file); stop(k, NONE); if (!all[k].module) all[k].state = NONE; } } return n;
+    for (int k = 0; k < MOST; k++) if (all[k].state != NONE) { if (seen[k] || filmsBusy()) n++; else { if (!stop(k, NONE)) { n++; continue; } sys::logf("PLUGIN %s is gone\n", all[k].file); if (!all[k].module) all[k].state = NONE; } } return n;
 }
 static int count(bool on) { int n = 0; for (int i = 0; i < MOST; i++) if (on ? all[i].state == ON_ : all[i].state != NONE) n++; return n; }
 static void tell(int event, int value) { for (int i = 0; i < MOST; i++) if (all[i].state == ON_ && all[i].hear) { Call c = make(Call::HEAR, i); c.event = event; c.value = value; call(c); } }
@@ -219,24 +221,51 @@ static bool soundOpen(const char* path, Sound& s, bool any = false)             
 }
 static int soundRead(Sound& s, short* to, int frames) { EnterCriticalSection(&decDoor); const int n = s.sound ? decCall(s, 1, to, frames) : -1; LeaveCriticalSection(&decDoor); return min(n, frames); }
 // ---- films, for media_supply.h
-static void* filmPart(const char* path, DWORD kind) { for (int k = 0; k < DECODERS; k++) if (filmers[k].owner >= 0) { const JupiterFilms& f = filmers[k].f; void* p = path ? f.source ? f.source(path, f.user) : NULL : f.decoder ? f.decoder(kind, f.user) : NULL; if (p) return p; } return NULL; }
-static bool filmsBusy() { for (int k = 0; k < DECODERS; k++) if (filmers[k].owner >= 0 && filmers[k].f.busy && filmers[k].f.busy(filmers[k].f.user)) return true; return false; }
+static int filmFault(EXCEPTION_POINTERS* e, int owner) { InterlockedExchange(&all[owner].broken, 1); return decFault(e, owner); }
+static void* askFilm(const JupiterFilms& f, int owner, const char* path, DWORD kind) { __try { return path ? f.source ? f.source(path, f.user) : NULL : f.decoder ? f.decoder(kind, f.user) : NULL; } __except (filmFault(GetExceptionInformation(), owner)) { return NULL; } }
+static bool askBusy(const JupiterFilms& f, int owner) { __try { return f.busy && f.busy(f.user) != 0; } __except (filmFault(GetExceptionInformation(), owner)) { return false; } }
+static int filmCalls; static bool filmer(int k, JupiterFilms& f, int& owner) { EnterCriticalSection(&decDoor); owner = filmers[k].owner; if (owner >= 0) f = filmers[k].f; if (owner >= 0) filmCalls++; LeaveCriticalSection(&decDoor); return owner >= 0; }   // a copy: the door is not held while the plugin works. It counts as a call until filmDone(), and stop() unloads nothing meanwhile
+static void filmDone() { EnterCriticalSection(&decDoor); filmCalls--; LeaveCriticalSection(&decDoor); }
+static void* filmPart(const char* path, DWORD kind) { JupiterFilms f; int o; for (int k = 0; k < DECODERS; k++) if (filmer(k, f, o)) { void* p = askFilm(f, o, path, kind); filmDone(); if (p) return p; } return NULL; }
+static bool filmsBusy() { JupiterFilms f; int o; for (int k = 0; k < DECODERS; k++) if (filmer(k, f, o)) { const bool b = askBusy(f, o); filmDone(); if (b) return true; } return false; }
+static bool dropFilms(int i)                                                             // false: a film of this plugin runs or is being opened, it must stay loaded. After true no new one can begin
+{
+    EnterCriticalSection(&decDoor); bool free_ = !filmCalls; for (int k = 0; free_ && k < DECODERS; k++) if (filmers[k].owner == i && askBusy(filmers[k].f, i)) free_ = false; if (free_) for (int k = 0; k < DECODERS; k++) if (filmers[k].owner == i) filmers[k].owner = -1; LeaveCriticalSection(&decDoor); return free_;
+}
 static bool filmStats(JupiterFilmStats& s, const char*& name)                               // of the plugin that has a part in the film now
 {
-    for (int k = 0; k < DECODERS; k++) if (filmers[k].owner >= 0 && filmers[k].f.stats) { ZeroMemory(&s, sizeof s); s.size = sizeof s; __try { filmers[k].f.stats(&s, filmers[k].f.user); } __except (EXCEPTION_EXECUTE_HANDLER) { filmers[k].f.stats = NULL; continue; } s.sound[sizeof s.sound - 1] = 0; if (s.decodes || s.reads) { name = all[filmers[k].owner].name; return true; } } return false;
+    JupiterFilms f; int o; for (int k = 0; k < DECODERS; k++) if (filmer(k, f, o)) { ZeroMemory(&s, sizeof s); s.size = sizeof s; if (f.stats) __try { f.stats(&s, f.user); } __except (EXCEPTION_EXECUTE_HANDLER) { filmers[k].f.stats = NULL; ZeroMemory(&s, sizeof s); } filmDone(); s.sound[sizeof s.sound - 1] = 0; if (s.decodes || s.reads) { name = all[o].name; return true; } } return false;
 }
 static bool filmReaders() { for (int k = 0; k < DECODERS; k++) if (filmers[k].owner >= 0) return true; return false; }
 
+// ---- a plugin's own film engine, for media_player.h. Only the thread that draws calls these. A fault ends it like a refusal: the console's player goes on
+static struct { const JupiterFilmEngine* e; void *user, *film; int owner; } filming;
+#define ENGINE(what) if (filming.film) __try { what; } __except (filmFault(GetExceptionInformation(), filming.owner)) { filming.film = NULL; }
+static void* askEngine(const JupiterFilms& f, int owner, const char* path, double from, const JupiterFilmHost& h) { __try { return f.engine->open(path, from, &h, f.user); } __except (filmFault(GetExceptionInformation(), owner)) { return NULL; } }
+static bool engineOpen(const char* path, double from, const JupiterFilmHost& h) { JupiterFilms f; int o; for (int k = 0; k < DECODERS; k++) if (filmer(k, f, o)) { void* p = f.engine && f.engine->size >= FIELD_OFFSET(JupiterFilmEngine, about) ? askEngine(f, o, path, from, h) : NULL; filmDone(); if (p) { filming.e = f.engine; filming.user = f.user; filming.owner = o; filming.film = p; return true; } } return false; }
+static void engineClose() { ENGINE(filming.e->close(filming.film)) filming.film = NULL; } static void engineRefresh() { ENGINE(filming.e->refresh(filming.film)) } static void engineDraw(float x, float y, float w, float h) { ENGINE(filming.e->draw(filming.film, x, y, w, h)) } static void enginePause(bool on) { ENGINE(filming.e->pause(filming.film, on)) }
+static bool engineSeek(double to) { int r = 0; ENGINE(r = filming.e->seek(filming.film, to)) return r != 0; } static bool engineSpeed(float rate) { int r = 0; ENGINE(r = filming.e->speed(filming.film, rate)) return r != 0; }
+static int engineAbout(int kind, int n, JupiterFilmTrack& t) { int r = -1; ZeroMemory(&t, sizeof t); t.size = sizeof t; if (filming.film && filming.e->size >= FIELD_OFFSET(JupiterFilmEngine, about) + sizeof(void*) && filming.e->about) { ENGINE(r = filming.e->about(filming.film, kind, n, &t)) } if (!filming.film) r = -1; t.language[sizeof t.language - 1] = t.title[sizeof t.title - 1] = t.format[sizeof t.format - 1] = 0; return r; }   // -1: it cannot say
+static bool engineTrack(int kind, int n) { int r = 0; ENGINE(r = filming.e->track(filming.film, kind, n)) return r != 0; }
+static void engineLook(JupiterFilmLook& l) { ZeroMemory(&l, sizeof l); l.size = sizeof l; l.state = JUPITER_FILM_REFUSED; ENGINE(filming.e->look(filming.film, &l)) if (!filming.film) { l.state = JUPITER_FILM_REFUSED; l.why = "it stopped after a fault"; l.picture = 0; l.subtitle = NULL; } }
+static bool engineFigures(JupiterFilmFigures& f, const char*& name) { ZeroMemory(&f, sizeof f); f.size = sizeof f; ENGINE(filming.e->figures(filming.film, &f)) if (!filming.film) return false; name = all[filming.owner].name; return true; }
+#undef ENGINE
+
 // ---- pages of plugins, between the shell and the tab
 static JupiterView view; static bool mineId(DWORD id) { return (id & 0xF0000000) == ID; } static Page_* pageOf(DWORD id) { Page_& g = pages[id >> 16 & 0xfff]; return mineId(id) && (id >> 16 & 0xfff) < PAGES && g.owner >= 0 ? &g : NULL; }
-static void in(const shell::Page& p, const Page_* g) { ZeroMemory(&view, sizeof view); view.size = sizeof view; view.id = mineId(p.kind) ? p.kind & 0xffff : 0; view.data = mineId(p.kind) ? p.data : 0; view.arg = p.arg; strcpy_s(view.title, p.title); strcpy_s(view.note, p.note); strcpy_s(view.tip, p.tip); strcpy_s(view.a, p.a); strcpy_s(view.x, p.x); strcpy_s(view.y, p.y); view.rows = (JupiterRow*)p.rows; view.count = p.count; (void)g; }
-static void rowsOf(const shell::Page& p, const Page_* g, bool in_) { const DWORD k = ID | (DWORD)(g - pages) << 16; for (int i = 0; i < p.count; i++) p.rows[i].id = in_ ? p.rows[i].id & 0xffff : k | (p.rows[i].id & 0xffff); }
+static void lend(JupiterRow& to, const shell::Row& r) { ZeroMemory(&to, sizeof to); letters::copy(to.name, sizeof to.name, r.name); strcpy_s(to.detail, r.detail); to.flags = r.flags; to.image = r.image; to.id = mineId(r.id) ? r.id & 0xffff : r.id; to.data = r.data; }
+static void in(const shell::Page& p)
+{
+    ZeroMemory(&view, sizeof view); view.size = sizeof view; const bool own = mineId(p.kind); view.id = own ? p.kind & 0xffff : 0; view.data = own ? p.data : 0; view.arg = p.arg; letters::copy(view.title, sizeof view.title, p.title); strcpy_s(view.note, p.note); strcpy_s(view.tip, p.tip); strcpy_s(view.a, p.a); strcpy_s(view.x, p.x); strcpy_s(view.y, p.y);
+    view.rows = lent; view.count = p.count; for (int i = 0; i < p.count; i++) lend(lent[i], p.rows[i]);
+}
 static void fill(shell::Page& p)
 {
     if (mineId(p.kind))
     {
-        Page_* g = pageOf(p.kind); if (!g || !g->d.fill) { p.state = shell::FAILED; strcpy_s(p.note, "This plugin is off"); return; } in(p, g); Call c = make(Call::FILL, g->owner); c.page = &g->d; c.view = &view; if (!call(c)) { p.count = 0; p.state = shell::FAILED; strcpy_s(p.note, "This plugin was switched off after a fault"); return; }
-        p.count = max(0, min(view.count, (int)shell::MAX_ROWS)); strncpy_s(p.title, view.title, _TRUNCATE); strncpy_s(p.note, view.note, _TRUNCATE); strncpy_s(p.tip, view.tip, _TRUNCATE); strncpy_s(p.a, view.a, _TRUNCATE); strncpy_s(p.x, view.x, _TRUNCATE); strncpy_s(p.y, view.y, _TRUNCATE); if (view.failed) p.state = shell::FAILED; rowsOf(p, g, false); return;
+        Page_* g = pageOf(p.kind); if (!g || !g->d.fill) { p.state = shell::FAILED; strcpy_s(p.note, "This plugin is off"); return; } in(p); Call c = make(Call::FILL, g->owner); c.page = &g->d; c.view = &view; if (!call(c)) { p.count = 0; p.state = shell::FAILED; strcpy_s(p.note, "This plugin was switched off after a fault"); return; }
+        p.count = max(0, min(view.count, (int)shell::MAX_ROWS)); view.title[sizeof view.title - 1] = 0; letters::copy(p.title, sizeof p.title, view.title); strncpy_s(p.note, view.note, _TRUNCATE); strncpy_s(p.tip, view.tip, _TRUNCATE); strncpy_s(p.a, view.a, _TRUNCATE); strncpy_s(p.x, view.x, _TRUNCATE); strncpy_s(p.y, view.y, _TRUNCATE); if (view.failed) p.state = shell::FAILED;
+        for (int i = 0; i < p.count; i++) { JupiterRow& l = lent[i]; shell::Row& r = p.rows[i]; l.name[sizeof l.name - 1] = l.detail[sizeof l.detail - 1] = 0; ZeroMemory(&r, sizeof r); strcpy_s(r.name, l.name); strcpy_s(r.detail, l.detail); r.flags = l.flags; r.image = l.image; r.id = ID | (DWORD)(g - pages) << 16 | (l.id & 0xffff); r.data = l.data; } return;
     }
     if (inner[p.tab]->fill) inner[p.tab]->fill(p); else { p.state = shell::FAILED; strcpy_s(p.note, "Not available"); } const bool root = !p.kind, file = p.tab == 1 && p.kind == MANAGE_ITEM && p.state == shell::READY && !isFolder(p.arg); int first = 0;
     for (int i = 0; i < PAGES && (root || file); i++)
@@ -251,13 +280,13 @@ static void fill(shell::Page& p)
 static shell::Result act(const shell::Page& p, int row, WORD button)
 {
     const DWORD id = mineId(p.kind) ? p.kind : row >= 0 ? p.rows[row].id : 0; if (!mineId(id)) return inner[p.tab]->act ? inner[p.tab]->act(p, row, button) : shell::STAY; Page_* g = pageOf(id); if (!g) return shell::REFRESH; if (!g->d.act) return shell::STAY;
-    const bool own = mineId(p.kind); if (!own && button != XINPUT_GAMEPAD_A) return shell::STAY; if (own) rowsOf(p, g, true); in(p, g); Call c = make(Call::ACT, g->owner); c.page = &g->d; c.view = &view; c.row = own && row >= 0 ? (JupiterRow*)&p.rows[row] : NULL; c.button = button; const bool ok = call(c); if (own) rowsOf(p, g, false);
+    const bool own = mineId(p.kind); if (!own && button != XINPUT_GAMEPAD_A) return shell::STAY; in(p); Call c = make(Call::ACT, g->owner); c.page = &g->d; c.view = &view; c.row = own && row >= 0 ? &lent[row] : NULL; c.button = button; const bool ok = call(c);
     return !ok ? shell::REFRESH : c.result >= shell::STAY && c.result <= shell::AWAY ? (shell::Result)c.result : shell::STAY;
 }
 static void open(const shell::Page& p, int row, char* arg)
 {
     const DWORD id = p.rows[row].id; if (!mineId(id)) { if (inner[p.tab]->open) inner[p.tab]->open(p, row, arg); return; } if (!mineId(p.kind)) { if (p.tab == 1 && p.kind == MANAGE_ITEM) strcpy_s(arg, PATH, p.arg); return; }
-    Page_* g = pageOf(id); if (!g || !g->d.open) return; rowsOf(p, g, true); in(p, g); Call c = make(Call::OPEN, g->owner); c.page = &g->d; c.view = &view; c.row = (JupiterRow*)&p.rows[row]; c.text = arg; call(c); arg[PATH - 1] = 0; rowsOf(p, g, false);
+    Page_* g = pageOf(id); if (!g || !g->d.open) return; in(p); Call c = make(Call::OPEN, g->owner); c.page = &g->d; c.view = &view; c.row = &lent[row]; c.text = arg; call(c); arg[PATH - 1] = 0;
 }
 static DWORD stamp()                                                                     // about once a second
 {
@@ -305,9 +334,9 @@ static void fillOne(shell::Page& p)
 static shell::Result actOne(const shell::Page& p, int row, WORD button)
 {
     const int i = (int)p.data; if (row < 0 || i < 0 || i >= MOST || all[i].state == NONE) return shell::REFRESH; Plugin& q = all[i]; const DWORD id = p.rows[row].id; const bool a = button == XINPUT_GAMEPAD_A, x = button == XINPUT_GAMEPAD_X; if (!a && !x) return shell::STAY;
-    if (id == SWITCH_ && a) { if (q.state == ON_) { stop(i, OFF); mark(q, "off"); } else if (!start(i)) { if (q.state == REFUSED) shell::toast("%s", q.why); } return shell::REFRESH; }
+    if (id == SWITCH_ && a) { if (q.state == ON_) { if (!stop(i, OFF)) { shell::toast("A film is still being closed. Try again in a moment"); return shell::STAY; } mark(q, "off"); } else if (!start(i)) { if (q.state == REFUSED || q.module) shell::toast("%s", q.why); } return shell::REFRESH; }
     const int k = (int)id - SETTING_; if (id < SETTING_ || k >= SETTINGS || sets[k].owner != i) return shell::STAY; Setting& s = sets[k]; const int n = s.d.high - s.d.low + 1;
-    if (s.d.kind == JUPITER_TEXT) { char t[64]; if (!a || !shell::keyboard(anyPad(), s.name, s.text, t, sizeof t)) return shell::STAY; strcpy_s(s.text, t); } else s.value = s.d.low + (s.value - s.d.low + (a ? 1 : n - 1)) % n; char key[32]; strcpy_s(key, s.key); changed(i, key); return shell::REFRESH;
+    if (s.d.kind == JUPITER_TEXT) { char t[64]; if (!a || !shell::keyboard(anyPad(), s.name, s.text, t, sizeof t)) return shell::STAY; strcpy_s(s.text, t); } else s.value = s.d.low + (s.value - s.d.low + (a ? 1 : n - 1)) % n; char key[32]; strcpy_s(key, s.key); changed(i, key); if (settled) settled(key); return shell::REFRESH;
 }
 }
 #ifdef TEST_PLUGINS

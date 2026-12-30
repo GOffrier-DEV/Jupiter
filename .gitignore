@@ -2,3 +2,4 @@ build/
 xbox/console.txt
 jupiter-examples.zip
 node_modules/
+!plugins/ffmpeg/own/xenon/vc1/build/

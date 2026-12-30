@@ -3,6 +3,7 @@
 #pragma once
 #include "media_image.h"
 #include "media_tags.h"
+#include "media_tracks.h"
 #include "media_files.h"
 #include "media_supply.h"
 #include "media_decoded.h"
@@ -75,7 +76,7 @@ static const Song* picked[8000]; static XMP_SONGDETAILS* sys_; static int sysCou
 
 static void fill(Page& p)
 {
-    char s[132], t[64]; wantClear(p.depth); strcpy_s(p.a, "Open");
+    char s[132], t[256]; wantClear(p.depth); strcpy_s(p.a, "Open");
     switch (p.kind)
     {
     case ROOT:
@@ -126,7 +127,7 @@ static void fill(Page& p)
         if (!lists_) lists_ = (XMP_USERPLAYLISTINFO*)media_image::big(200 * sizeof(XMP_USERPLAYLISTINFO)); listCount = lists_ ? media_music::playlists(lists_, 200) : 0; for (int i = 0; i < listCount; i++) { sys::narrow(t, sizeof t, lists_[i].wszTitle); Row* r = p.add(t[0] ? t : "Playlist"); r->id = ID_LIST; r->data = i; } strcpy_s(p.a, "Play"); if (!listCount) { p.a[0] = 0; strcpy_s(p.note, "No playlists have been made on this console"); } break;
     case SOURCE:
     {
-        if (!sys_) sys_ = (XMP_SONGDETAILS*)media_image::big(1000 * sizeof(XMP_SONGDETAILS)); DWORD e = 0; sysCount = sys_ && p.data < media_music::sources ? media_music::songs((int)p.data, NULL, sys_, 1000, e) : 0; for (int i = 0; i < min(sysCount, (int)CHUNK); i++) { sys::narrow(t, sizeof t, sys_[i].wszTitle); sys::narrow(s, 48, sys_[i].wszArtist); char u[24]; timeText(u, sizeof u, sys_[i].dwDuration / 1000); Row* r = p.add(t, "%s%s%s", s, s[0] ? ", " : "", u); r->id = ID_DETAIL; r->data = i; }
+        if (!sys_) sys_ = (XMP_SONGDETAILS*)media_image::big(1000 * sizeof(XMP_SONGDETAILS)); DWORD e = 0; sysCount = sys_ && p.data < media_music::sources ? media_music::songs((int)p.data, NULL, sys_, 1000, e) : 0; for (int i = 0; i < min(sysCount, (int)CHUNK); i++) { sys::narrow(t, sizeof t, sys_[i].wszTitle); sys::narrow(s, sizeof s, sys_[i].wszArtist); char u[24]; timeText(u, sizeof u, sys_[i].dwDuration / 1000); Row* r = p.add(t, "%s%s%s", s, s[0] ? ", " : "", u); r->id = ID_DETAIL; r->data = i; }
         strcpy_s(p.a, "Play"); if (!sysCount) { p.a[0] = 0; if (e && e != ERROR_NO_MORE_FILES) { p.state = shell::FAILED; sprintf_s(p.note, "The music library did not answer (%u)", e); } else strcpy_s(p.note, "No music here"); } break;
     }
     case PICTURES_:
@@ -152,15 +153,20 @@ static void fill(Page& p)
     }
 }
 
+static bool named(const Entry& e, const char* row) { const size_t n = strlen(row); return !strncmp(e.name, row, n) && (!e.name[n] || n + 4 >= sizeof((Row*)0)->name); }   // a row holds the first 127 bytes of a long name
+static const char* entryOf(const Page& p, int row)                                       // the whole name of the file or folder of a row
+{
+    const Listing& l = listing[p.depth]; const char* name = p.rows[row].name; for (int i = 0; i < l.e.n; i++) if (named(l.e.at[i], name)) return l.e.at[i].name; return name;
+}
 static void open(const Page& p, int row, char* arg)
 {
     const Row& r = p.rows[row]; const bool again = !strcmp(r.name, "More"); if (again) { strcpy_s(arg, 260, p.arg); return; }
     switch (p.kind)
     {
     case PICTURES_: if (r.id == BROWSE) { const int i = row + (int)p.data; if (i < now->albums.n) strcpy_s(arg, 260, now->albums.at[i].path); } break;
-    case USB: if (p.count && p.rows[0].flags & shell::HEADER) join(arg, listing[p.depth].path, r.name); else for (int i = 1; i < DRIVES; i++) if (!strcmp(drive[i].name, r.name)) strcpy_s(arg, 260, drive[i].link); break;
+    case USB: if (p.count && p.rows[0].flags & shell::HEADER) join(arg, listing[p.depth].path, entryOf(p, row)); else for (int i = 1; i < DRIVES; i++) if (!strcmp(drive[i].name, r.name)) strcpy_s(arg, 260, drive[i].link); break;
     case DRIVE_LIST: for (int i = 0; i < DRIVES; i++) if (!strcmp(drive[i].name, r.name)) strcpy_s(arg, 260, drive[i].link); break;
-    case BROWSE: join(arg, p.arg, r.name); break;
+    case BROWSE: join(arg, p.arg, entryOf(p, row)); break;
     case FOLDERS: if (r.id == BROWSE) join(arg, drive[0].link, r.name); break;
     case ARTISTS: strcpy_s(arg, 260, !strcmp(r.name, "Unknown artist") ? "\1" : r.name); break;
     case ALBUMS: { int n = -1; const Song* last = NULL; const int want = row + (int)p.data; for (int i = 0; i < now->songs.n; i++) { const Song& a = now->songs.at[i]; if (!match(a, p.arg, false)) continue; if (!last || _stricmp(a.artist, last->artist) || _stricmp(a.album, last->album)) n++; last = &a; if (n == want) { _snprintf_s(arg, 260, _TRUNCATE, "%s\n%s", a.artist[0] ? a.artist : "\1", a.album); break; } } } break;
@@ -169,7 +175,7 @@ static void open(const Page& p, int row, char* arg)
 }
 
 static shell::Result played(DWORD e) { if (e) shell::toast("%s", media_music::reason(e)); return shell::REFRESH; }
-static shell::Result showFilm(const char* path, bool begin) { char t[96]; stem(t, sizeof t, path); media_music::makeRoom(); media_view::openFilm(path, t, begin ? 0 : leftAt(path)); return shell::STAY; }
+static shell::Result showFilm(const char* path, bool begin) { char t[256]; stem(t, sizeof t, path); media_music::makeRoom(); media_view::openFilm(path, t, begin ? 0 : leftAt(path)); return shell::STAY; }
 static shell::Result showFolder(const Listing& l, int entry, bool slides)                // pictures of one folder, starting with this entry
 {
     int n = 0, first = 0; for (int i = 0; i < l.e.n; i++) if (l.e.at[i].kind == PICTURE) { if (i == entry) first = n; n++; } if (!n) return shell::STAY; char (*to)[260] = (char (*)[260])media_image::big(n * 260); if (!to) return shell::STAY; n = 0; for (int i = 0; i < l.e.n; i++) if (l.e.at[i].kind == PICTURE && join(to[n], l.path, l.e.at[i].name)) n++;
@@ -177,7 +183,7 @@ static shell::Result showFolder(const Listing& l, int entry, bool slides)       
 }
 static shell::Result playFolder(const Listing& l, int entry)
 {
-    List<Song> s; memset(&s, 0, sizeof s); int first = 0; for (int i = 0; i < l.e.n; i++) if (l.e.at[i].kind == SONG) { char q[260]; if (!join(q, l.path, l.e.at[i].name)) continue; if (i == entry) first = s.n; Song* g = s.add(); if (!g) break; strcpy_s(g->path, q); g->size = (DWORD)l.e.at[i].size; if (s.n < 100) readTags(*g); else stem(g->title, 40, q); }
+    List<Song> s; memset(&s, 0, sizeof s); int first = 0; for (int i = 0; i < l.e.n; i++) if (l.e.at[i].kind == SONG) { char q[260]; if (!join(q, l.path, l.e.at[i].name)) continue; if (i == entry) first = s.n; Song* g = s.add(); if (!g) break; strcpy_s(g->path, q); g->size = (DWORD)l.e.at[i].size; if (s.n < 100) readTags(*g); else stem(g->title, sizeof g->title, q); }
     for (int i = 0; i < s.n; i++) picked[i] = &s.at[i]; const shell::Result r = played(media_music::play(picked, min(s.n, 8000), first)); s.clear(); return r;
 }
 static shell::Result act(const Page& p, int row, WORD button)
@@ -201,7 +207,7 @@ static shell::Result act(const Page& p, int row, WORD button)
         const Listing& l = listing[p.depth];
         if (y) { if (row < 0 && !l.path[0]) return shell::STAY; if (!l.path[0] || !l.path[strlen(l.path) - 1]) return shell::STAY; for (int k = 0; k < folders; k++) if (!_stricmp(folder[k].path, l.path)) { shell::toast("This folder is already remembered"); return shell::STAY; } if (folders == MAX_FOLDERS) { shell::toast("No room for more folders"); return shell::STAY; } EnterCriticalSection(&lock); strcpy_s(folder[folders].path, l.path); folder[folders].kinds = ALL; folders++; LeaveCriticalSection(&lock); save(); look(); shell::toast("Folder remembered"); return shell::STAY; }
         if (x) { int e = r.id == ID_FILE ? i : -1; int kind = e >= 0 && e < l.e.n ? l.e.at[e].kind : 0; if (!kind) for (int k = 0; k < l.e.n && !kind; k++) if (l.e.at[k].kind) { kind = l.e.at[k].kind; e = k; } if (kind == SONG) return playFolder(l, e); if (kind == PICTURE) return showFolder(l, e, true); if (kind == FILM) { char q[260]; join(q, l.path, l.e.at[e].name); return showFilm(q, false); } return shell::STAY; }
-        if (r.id != ID_FILE || i >= l.e.n || strncmp(l.e.at[i].name, r.name, 63)) return shell::REFRESH; const int kind = l.e.at[i].kind; if (kind == SONG) return playFolder(l, i); if (kind == PICTURE) return showFolder(l, i, false); char q[260]; join(q, l.path, l.e.at[i].name); return showFilm(q, false);
+        if (r.id != ID_FILE || i >= l.e.n || !named(l.e.at[i], r.name)) return shell::REFRESH; const int kind = l.e.at[i].kind; if (kind == SONG) return playFolder(l, i); if (kind == PICTURE) return showFolder(l, i, false); char q[260]; join(q, l.path, l.e.at[i].name); return showFilm(q, false);
     }
     case FOLDERS: if (y) { look(); return shell::REFRESH; } if (x && r.id == ID_FOLDER && i < folders) { if (!shell::ask("Stop looking in this folder? The files stay where they are.", "Remove")) return shell::STAY; EnterCriticalSection(&lock); memmove(folder + i, folder + i + 1, (folders - i - 1) * sizeof(Folder)); folders--; LeaveCriticalSection(&lock); save(); look(); return shell::REFRESH; } return shell::STAY;
     case SERVER: return media_net::act(p, row, a, x);
@@ -244,8 +250,10 @@ static void playAll()
 #ifdef TEST_PLAYER
 static void playerTest();
 #endif
+static void (*trial)();                                                                  // film_trial.h: opens films by itself
 static DWORD stamp()
 {
+    if (trial) trial();
 #ifdef TEST_MEDIA_PLAY
     playAll();
 #endif
@@ -260,9 +268,10 @@ static DWORD stamp()
 #endif
     return told = (DWORD)bump + (DWORD)media_music::change + (looking ? 0x40000000 : 0);
 }
+static void settled(const char* key) { if (!strcmp(key, "subtitles")) { media_tracks::forget(); InterlockedExchange(&media_tracks::unsaved, 0); media_files::save(); } }
 static void load()
 {
-    InitializeCriticalSection(&desk); wants = new Want[64]; media_image::fetch = media_net::fetch; media_decoded::load(); media_files::load(); media_music::poll(); HANDLE h = CreateThread(NULL, 64 * 1024, thumbMaker, NULL, CREATE_SUSPENDED, NULL); XSetThreadProcessor(h, 3); SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL); ResumeThread(h); CloseHandle(h); drives();
+    plugins::settled = settled; InitializeCriticalSection(&media_tracks::lock); InitializeCriticalSection(&desk); wants = new Want[64]; media_image::fetch = media_net::fetch; media_decoded::load(); media_files::load(); media_music::poll(); HANDLE h = CreateThread(NULL, 64 * 1024, thumbMaker, NULL, CREATE_SUSPENDED, NULL); XSetThreadProcessor(h, 3); SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL); ResumeThread(h); CloseHandle(h); drives();
 #ifdef TEST_MEDIA
     { DWORD n = 0; const DWORD e = XMPGetConnectedMediaSources(media_music::source, 8, &n); sys::logf("MEDIA sources result %u, %u\n", e, n); media_music::findSources();  for (DWORD i = 0; i < media_music::sources; i++) sys::logf("  source type %d\n", media_music::source[i].eType); for (int i = 0; i < DRIVES; i++) sys::logf("  drive %s here %d, %u MB free of %u MB\n", drive[i].link, drive[i].here, (UINT)(drive[i].free >> 20), (UINT)(drive[i].total >> 20)); MEMORYSTATUS m; GlobalMemoryStatus(&m); sys::logf("  memory free %u MB\n", (UINT)(m.dwAvailPhys >> 20)); }
 #endif

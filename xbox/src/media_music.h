@@ -7,7 +7,7 @@ namespace media_music
 using media_files::Song;
 enum { MAX_LIST = 500, MAX_SOURCES = 8 };
 static volatile LONG sounding, change;                                                   // sounding: music is playing now, for sound.h. change goes up when the song or the state is another one
-static char title[48], artist[48], album[48]; static DWORD length; static XMP_STATE state; static bool loaded;   // what plays, as the console reports it
+static char title[128], artist[128], album[128]; static DWORD length; static XMP_STATE state; static bool loaded;   // what plays, as the console reports it
 static XMP_HANDLE list; static bool pausedByFilm; static XMP_MEDIASOURCEINFO source[MAX_SOURCES]; static DWORD sources;
 
 static const char* reason(DWORD e) { return e == ERROR_ACCESS_DENIED ? "The guide is in charge of the music. Stop it there first." : e == ERROR_UNSUPPORTED_TYPE ? "This song cannot be played. Most formats need the FFmpeg plugin" : e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? "The song is no longer there" : "The console's player refused this music"; }
@@ -18,7 +18,7 @@ static void poll()
         EnterCriticalSection(&media_decoded::door); const Song n = media_decoded::now; LeaveCriticalSection(&media_decoded::door); const XMP_STATE s = media_decoded::playing ? XMP_STATE_PLAYING : XMP_STATE_PAUSED;
         if (s != state || strcmp(n.title, title) || strcmp(n.artist, artist) || strcmp(n.album, album) || n.ms != length) { state = s; strcpy_s(title, n.title); strcpy_s(artist, n.artist); strcpy_s(album, n.album); length = n.ms; loaded = true; InterlockedIncrement(&change); sys::logf("media: decoded music state %d, %s, %u ms\n", s, title, length); } sounding = s == XMP_STATE_PLAYING; return;
     }
-    XMP_STATE s = XMP_STATE_IDLE; if (XMPGetStatus(&s) != ERROR_SUCCESS) s = XMP_STATE_IDLE; static XMP_SONGINFO i; char t[48] = "", a[48] = "", b[48] = ""; DWORD ms = 0;
+    XMP_STATE s = XMP_STATE_IDLE; if (XMPGetStatus(&s) != ERROR_SUCCESS) s = XMP_STATE_IDLE; static XMP_SONGINFO i; char t[128] = "", a[128] = "", b[128] = ""; DWORD ms = 0;
     if (s != XMP_STATE_IDLE) { ZeroMemory(&i, sizeof i); const DWORD e = XMPGetCurrentSong(&i, NULL); if (e == ERROR_SUCCESS) { sys::narrow(t, sizeof t, i.wszTitle); sys::narrow(a, sizeof a, i.wszArtist); sys::narrow(b, sizeof b, i.wszAlbum); ms = i.dwDuration; } }
     if (s != state || strcmp(t, title) || strcmp(a, artist) || strcmp(b, album) || ms != length) { state = s; strcpy_s(title, t); strcpy_s(artist, a); strcpy_s(album, b); length = ms; loaded = s != XMP_STATE_IDLE; InterlockedIncrement(&change); sys::logf("media: music state %d, song of %u ms\n", s, ms); }
     sounding = s == XMP_STATE_PLAYING;
@@ -37,7 +37,7 @@ static DWORD playFiles(const Song* const* s, int n, int first)
     struct Text { WCHAR path[260], title[40], artist[40], album[40]; }; Text* t = (Text*)media_image::big(n * sizeof(Text)); XMP_SONGDESCRIPTOR* d = (XMP_SONGDESCRIPTOR*)media_image::big(n * sizeof(XMP_SONGDESCRIPTOR)); XMP_HANDLE *h = (XMP_HANDLE*)media_image::big(n * sizeof(XMP_HANDLE)), pl = NULL; DWORD e = ERROR_OUTOFMEMORY;
     if (t && d && h)
     {
-        for (int i = 0; i < n; i++) { sys::widen(t[i].path, 260, s[i]->path); sys::widen(t[i].title, 40, s[i]->title); sys::widen(t[i].artist, 40, s[i]->artist); sys::widen(t[i].album, 40, s[i]->album); XMP_SONGDESCRIPTOR& k = d[i]; k.pwszFilePath = t[i].path; k.pwszTitle = t[i].title; k.pwszArtist = t[i].artist; k.pwszAlbum = t[i].album; k.pwszAlbumArtist = t[i].artist; k.pwszGenre = L""; k.dwTrackNumber = s[i]->track; k.dwDuration = s[i]->ms; k.eSongFormat = !_stricmp(media_files::dot(s[i]->path), "wma") ? XMP_SONGFORMAT_WMA : XMP_SONGFORMAT_MP3; }
+        for (int i = 0; i < n; i++) { letters::bytesToWide(t[i].path, 260, s[i]->path); sys::widen(t[i].title, 40, s[i]->title); sys::widen(t[i].artist, 40, s[i]->artist); sys::widen(t[i].album, 40, s[i]->album); XMP_SONGDESCRIPTOR& k = d[i]; k.pwszFilePath = t[i].path; k.pwszTitle = t[i].title; k.pwszArtist = t[i].artist; k.pwszAlbum = t[i].album; k.pwszAlbumArtist = t[i].artist; k.pwszGenre = L""; k.dwTrackNumber = s[i]->track; k.dwDuration = s[i]->ms; k.eSongFormat = !_stricmp(media_files::dot(s[i]->path), "wma") ? XMP_SONGFORMAT_WMA : XMP_SONGFORMAT_MP3; }
         e = XMPCreateTitlePlaylist(d, n, XMP_CREATETITLEPLAYLISTFLAG_NONE, L"Jupiter", h, &pl); sys::logf("media: playlist of %d songs, result %u\n", n, e); if (!e) e = start(pl, first >= 0 ? h[first] : NULL);
     }
     media_image::toss(t); media_image::toss(d); media_image::toss(h); return e;
@@ -71,7 +71,7 @@ template <class T> static int enumerate(HANDLE h, DWORD bytes, T* to, int cap, c
 static int songs(int src, XMP_FOLDERINFO* in, XMP_SONGDETAILS* to, int cap, DWORD& error) { DWORD bytes = 0; HANDLE h = NULL; if ((error = XMPCreateUserSongEnumerator(&source[src].Id, in ? &in->Id : NULL, TRUE, 16, &bytes, &h)) != 0) return 0; return enumerate(h, bytes, to, cap, "Reading the music library"); }
 static bool sameFile(const Song& s, const XMP_SONGDETAILS& d)                            // a library song that is a file carries its path from byte 44 of its id on: from the drive or from the Music folder
 {
-    char p[264]; sys::narrow(p, 264, (const WCHAR*)(d.Id + 44)); const int n = strlen(p), m = strlen(s.path); return n > 4 && n <= m && !_stricmp(s.path + m - n, p);
+    char p[264]; letters::bytesOfWide(p, 264, (const WCHAR*)(d.Id + 44)); const int n = strlen(p), m = strlen(s.path); return n > 4 && n <= m && !_stricmp(s.path + m - n, p);
 }
 static DWORD playLibrary(const Song* const* s, int n, int first)
 {

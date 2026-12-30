@@ -7,7 +7,7 @@
 //   static void stop() {}
 //
 // Rules: Jupiter calls a plugin on ONE thread, never the one that draws, so a callback may read files or wait for the user. A call marked (any thread)
-// may also be made from threads of your own; stop() must end those. Text is Latin-1. Memory from one side is never freed by the other.
+// may also be made from threads of your own; stop() must end those. Text is Latin-1 or UTF-8. Memory from one side is never freed by the other.
 #ifndef JUPITER_PLUGIN_H
 #define JUPITER_PLUGIN_H
 #include <xtl.h>
@@ -16,7 +16,7 @@
 #include <stdarg.h>
 #include <string.h>
 
-#define JUPITER_API 5                                                   // goes up when something is added; 2: decoders, 3: surround and the sound of films, 4: films, 5: what the plugin knows about the film that plays. What exists never changes, so an old plugin keeps working, and Jupiter refuses a plugin that is newer than itself
+#define JUPITER_API 6                                                   // goes up when something is added; 2: decoders, 3: surround and the sound of films, 4: films, 5: what the plugin knows about the film that plays, 6: a film engine of the plugin's own. What exists never changes, so an old plugin keeps working, and Jupiter refuses a plugin that is newer than itself
 
 enum { JUPITER_GAMES, JUPITER_HOMEBREW, JUPITER_MEDIA, JUPITER_PROFILE, JUPITER_SYSTEM, JUPITER_FILES };   // where a page appears: at the end of a tab, or in the file manager on the files it is for
 enum { JUPITER_OPENS = 1, JUPITER_HOLD = 2, JUPITER_DIM = 4, JUPITER_SWITCH = 8, JUPITER_ON = 16, JUPITER_CAPTION = 32 };   // a row: opens a page of its own; needs A held; cannot be chosen; is a switch; the switch is on; is a caption between rows
@@ -60,7 +60,29 @@ typedef struct JupiterDecoder                                           // teach
 // Films. The console's own player opens and decodes what it can; for the rest Jupiter asks here. It is made of Media Foundation, so this is for those who know that: source() gives an IMFMediaSource
 // for a file the player cannot open, decoder() an IMFTransform for a kind of sound it has no decoder for (kind: the first number of the sound's GUID). plugins/ffmpeg shows how
 typedef struct JupiterFilmStats { DWORD size; int decodes, reads; char sound[96]; int channels; DWORD decodedMs, spentMs, soundWaitingMs, fileWaiting; } JupiterFilmStats;   // for "Stats for nerds". decodes, reads: the plugin decodes the sound, reads the file. sound: the format in words. channels: what comes out. decodedMs of sound took spentMs of work; soundWaitingMs, fileWaiting (bytes): what lies ready
-typedef struct JupiterFilms { DWORD size; const char* name; void* user; void* (*source)(const char* path, void* user); void* (*decoder)(DWORD kind, void* user); int (*busy)(void* user); void (*stats)(JupiterFilmStats* s, void* user); } JupiterFilms;   // NULL: not this one. busy: something handed out is still in use, so the plugin must stay. stats (may be NULL): called while a film plays, on the thread that draws, so only copy numbers and never wait
+// A film engine: the plugin plays the whole film, picture and sound, and Jupiter's screen and buttons drive it. Asked first for every file; what it refuses, at opening or later, goes to the console's own player from the
+// same place without a word. All of it is called on the thread that draws, for one film at a time
+typedef struct JupiterFilmTrack { DWORD size; int playable, chosen, standard, forced, picture, channels, rate; char language[16], title[256], format[64]; int comment, impaired; } JupiterFilmTrack;   // playable 0: no decoder for it. chosen: it runs, or is about to. standard, forced, comment, impaired: the file marks it so (impaired: for the hard of hearing or the blind). picture: subtitles made of pictures. channels, rate: sound only. language: as in the file, "eng"; title: from the file, UTF-8; format: "AC-3", "PGS"
+typedef struct JupiterFilmHost                                          // good until close()
+{
+    DWORD size; void* device; const void* const* d3d; int d3dCount; DWORD d3dVersion, deviceSize;   // Jupiter's IDirect3DDevice9 and Direct3D functions, see jupiter_d3d.h. Refuse when d3dVersion and deviceSize are not yours: it was built with another SDK
+    void *audio, *voice; int speakers; double refresh;                  // IXAudio2 and the IXAudio2Voice to play into (volume and level meters are behind it); NULL: make no sound. speakers: 6 = surround. refresh: seconds between two pictures of the screen
+    int (*choose)(void* user, int kind, const JupiterFilmTrack* t, int n, int standard); void* user;   // ask it once for each kind before the film begins, sound (0) first: all n tracks of the kind, numbered as in about(), and the one you would take, -1 = none. Returns the one to begin with. Any thread, never waits
+} JupiterFilmHost;
+enum { JUPITER_FILM_OPENING, JUPITER_FILM_PLAYING, JUPITER_FILM_PAUSED, JUPITER_FILM_BUFFERING, JUPITER_FILM_ENDED, JUPITER_FILM_REFUSED, JUPITER_FILM_FAILED };   // REFUSED: another player shall try. FAILED: nobody can, the text says why
+typedef struct JupiterFilmLook { DWORD size; int state; double at, length; int canSeek; const char* why; int picture; float width, height; const char* subtitle; } JupiterFilmLook;   // seconds; length 0 = not known. picture: goes up with every new one, 0 = none yet. width, height: in square pixels. subtitle: lines for Jupiter to write, or NULL
+typedef struct JupiterFilmFigures { DWORD size; char picture[64], sound[96]; float fps, ms, worst, ahead, soundMinusPicture; int decoded, dropped, ready, queue, kbits, waiting, dry, channels, rate, shown; } JupiterFilmFigures;   // for "Stats for nerds". ms, worst: decoding a picture; ahead: seconds read; ready of queue: decoded pictures that wait; waiting: bytes read; dry: times the sound had nothing to play; shown: pictures shown so far, each field of an interlaced film counts
+typedef struct JupiterFilmEngine
+{
+    DWORD size; void* (*open)(const char* path, double from, const JupiterFilmHost* host, void* user);   // returns at once; NULL: not this one. look() tells how it goes on
+    void (*close)(void* film); void (*refresh)(void* film);             // refresh: once for every picture of the screen, before anything is drawn, in every state. It may change every state of the device
+    void (*look)(void* film, JupiterFilmLook* l); void (*draw)(void* film, float x, float y, float w, float h);   // draw: into the current render target and viewport, in its pixels, black borders are Jupiter's
+    void (*pause)(void* film, int on); int (*seek)(void* film, double to); int (*speed)(void* film, float rate);   // speed: 1 = normal, 2 to 32 forward, -2 to -32 back, nothing else (standing still is pause). Returns 0: it cannot
+    int (*tracks)(void* film, int kind, int n, char* name, int cap); int (*track)(void* film, int kind, int n);   // kind 0 sound, 1 subtitles. tracks: how many there are, and the name of number n. track: choose one, -1 = no subtitles
+    void (*figures)(void* film, JupiterFilmFigures* f);
+    int (*about)(void* film, int kind, int n, JupiterFilmTrack* t);    // how many tracks of a kind the file has, with those that cannot be played, and what number n is. track() and tracks() count the same way. Called often: only copy, never wait
+} JupiterFilmEngine;
+typedef struct JupiterFilms { DWORD size; const char* name; void* user; void* (*source)(const char* path, void* user); void* (*decoder)(DWORD kind, void* user); int (*busy)(void* user); void (*stats)(JupiterFilmStats* s, void* user); const JupiterFilmEngine* engine; } JupiterFilms;   // NULL: not this one. busy: something handed out is still in use, so the plugin must stay. stats (may be NULL): called while a film plays, on the thread that draws, so only copy numbers and never wait. engine (may be NULL): plays films itself
 typedef struct JupiterMf                                                // the player's functions for making its objects; IUnknown stands for the interface each really makes
 {
     DWORD size; HRESULT (WINAPI* eventQueue)(IUnknown**); HRESULT (WINAPI* mediaType)(IUnknown**); HRESULT (WINAPI* audioType)(const WAVEFORMATEX*, IUnknown**); HRESULT (WINAPI* sample)(IUnknown**); HRESULT (WINAPI* buffer)(DWORD, IUnknown**);

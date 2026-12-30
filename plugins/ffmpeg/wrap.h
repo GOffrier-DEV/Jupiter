@@ -18,6 +18,7 @@ struct JffTrack { int sound, tag, width, height, rateNum, rateDen, aspectNum, as
 void* jff_film(const struct JffIn* in, const char* name, struct JffTrack* t, int* count, int* ms, int* error);   // t: room for two, the picture first
 int jff_next(void* f, struct JffPiece* p); int jff_jump(void* f, int ms); void jff_end(void* f);
 // the plugin gives these
+double jff_now(void); void jff_sleep(int us);                                                      // ms; also what FFmpeg's clocks show
 void* jff_alloc(unsigned size); void* jff_again(void* p, unsigned size); void jff_free(void* p); void jff_stop(const char* why); void jff_log(const char* text);
 #ifdef __cplusplus
 }

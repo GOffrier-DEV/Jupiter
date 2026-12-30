@@ -7,7 +7,7 @@ struct Package { DWORD type, version, title; char name[64], game[64]; };
 static void bigText(char* to, int cap, const BYTE* from, int chars)    // some packages hold UTF-8 bytes here, one to a character; trademark signs are left out
 {
     WCHAR w[129]; int n = 0; for (int i = 0; i < chars && i < 128; i++) { const WCHAR c = (WCHAR)(from[i * 2] << 8 | from[i * 2 + 1]); if (!c) break; if (c == 0x2122) continue; if (n > 1 && c == 0xA2 && (w[n - 1] == 0x84 || w[n - 1] == 0x201E) && w[n - 2] == 0xE2) { n -= 2; continue; } w[n++] = c; } w[n] = 0;
-    char t[129]; sys::narrow(t, sizeof t, w); shown(to, cap, t);
+    char t[129]; for (int i = 0; i < n; i++) if (!letters::own(w[i])) { sys::narrow(to, cap, w); return; } for (int i = 0; i <= n; i++) t[i] = (char)letters::own(w[i]); shown(to, cap, t);
 }
 static DWORD big(const BYTE* p) { return p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static bool readPackage(const char* path, Package& k, short* picture)

@@ -124,7 +124,7 @@ static void load()
     D3DSURFACE_PARAMETERS sp; ZeroMemory(&sp, sizeof sp);
     if (XGSurfaceSize(SHADOW_W, SHADOW_H, D3DFMT_D24S8, D3DMULTISAMPLE_NONE) > GPU_EDRAM_TILES) die("shadow map does not fit EDRAM");
     CHECK(dev->CreateDepthStencilSurface(SHADOW_W, SHADOW_H, D3DFMT_D24S8, D3DMULTISAMPLE_NONE, 0, FALSE, &shadowRT, &sp));
-    CHECK(dev->CreateTexture(SHADOW_W, SHADOW_H, 1, 0, D3DFMT_D24S8, 0, &shadowTex, NULL)); assets.bytes += SHADOW_W * SHADOW_H * 4;
+    film_memory::target(&shadowTex, SHADOW_W, SHADOW_H, D3DFMT_D24S8); assets.bytes += SHADOW_W * SHADOW_H * 4;
 
     ships_ = assets.ships; if (ships_ > MAX_SHIPS) die("too many ships");
     for (UINT i = 0; i < ships_; i++) { const Ship& s = assets.ship[i]; st[i].pos = s.pos; memcpy(st[i].m, s.m, 36); st[i].s = s.s; st[i].world = s.world; st[i].mesh = s.mesh; power[i] = s.lit; }

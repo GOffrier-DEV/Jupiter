@@ -17,21 +17,6 @@ static D3DCubeTexture* cube; static float range; static D3DVertexBuffer* vb; sta
 static D3DVertexShader *skyVS, *starVS, *jumpVS, *sunVS; static D3DPixelShader *skyPS, *starPS, *sunPS;
 static Stream<Rec> war; static V3 front[WORLDS];                                        // directions of the far battles
 
-// loadCube() for DXT5: file order is level, then face; the chain stops at 32 pixels, above the packed mip tail
-static D3DCubeTexture* loadCubeDXT5(const BYTE*& src, UINT n, UINT levels, Assets& a)
-{
-    D3DCubeTexture* t = new D3DCubeTexture; UINT base, mip;
-    XGSetCubeTextureHeaderEx(n, levels, 0, D3DFMT_DXT5, 0, 0, 0, XGHEADER_CONTIGUOUS_MIP_OFFSET, t, &base, &mip);
-    BYTE* mem = place(t, base, mip, a);
-    for (UINT l = 0; l < levels; l++) for (UINT f = 0; f < 6; f++)
-    {
-        const UINT rows = (n >> l) / 4, pitch = rows * 16;
-        XGTileTextureLevel(n, n, l, XGGetGpuFormat(D3DFMT_DXT5), 0, mem + (l ? base : 0) + XGGetMipLevelOffset(t, f, l), NULL, src, pitch, NULL);
-        src += pitch * rows;
-    }
-    XGOffsetResourceAddress(t, mem); return t;
-}
-
 static void load()
 {
     DWORD size; BYTE* file = readFile("game:\\media\\sky.bin", size); const DWORD* h = (const DWORD*)file; const UINT n = h[0], levels = h[1];
@@ -39,7 +24,7 @@ static void load()
     cell = new Cell[cells]; memcpy(cell, p, cells * sizeof(Cell)); p += cells * sizeof(Cell);
     void* v; CHECK(dev->CreateVertexBuffer(stars * sizeof(Rec), 0, 0, 0, &vb, NULL)); CHECK(vb->Lock(0, 0, &v, 0));
     XMemCpyStreaming_WriteCombined(v, p, stars * sizeof(Rec)); vb->Unlock(); p += stars * sizeof(Rec); assets.bytes += (stars + WAR * 3) * sizeof(Rec);
-    cube = loadCubeDXT5(p, n, levels, assets); if (p != file + size) die("sky.bin layout"); XPhysicalFree(file);
+    cube = loadCube(p, n, levels, assets, true); if (p != file + size) die("sky.bin layout"); XPhysicalFree(file);
 
     const D3DVERTEXELEMENT9 e[] = { { 0, 0, D3DDECLTYPE_SHORT4N, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 }, { 0, 8, D3DDECLTYPE_FLOAT16_4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0 }, D3DDECL_END() };
     CHECK(dev->CreateVertexDeclaration(e, &decl)); war.create(WAR);

@@ -23,11 +23,11 @@ static Paths clip; static bool clipMoves; static char markFolder[PATH]; static U
 static int marked(const char* folder, const char* name) { if (!markCount || _stricmp(folder, markFolder)) return -1; const ULONGLONG h = hashOf(name); for (int i = 0; i < markCount; i++) if (marks[i] == h) return i; return -1; }
 static void markedPaths(Paths& p) { Listing l; if (!markCount || !list(markFolder, l)) return; for (int i = 0; i < l.n; i++) { char q[PATH]; if (marked(markFolder, l.v[i].name) >= 0 && join(q, markFolder, l.v[i].name)) p.add(q); } }
 
-// A row holds 63 characters of a name, in the interface's letters. Longer ones (USB drives) and those with other letters are looked up in the folder itself.
+// A row holds 127 bytes of a name, in the interface's letters. Longer ones (USB drives) and those with other letters are looked up in the folder itself.
 static void repair(char* path)
 {
-    const char* want = leaf(path); bool odd = strlen(want) == 63; for (const char* c = want; *c; c++) odd |= (BYTE)*c >= 128 || *c == '?'; if (!odd || exists(path)) return; char f[PATH]; strcpy_s(f, path); parent(f); Listing l; if (!list(f, l)) return;
-    for (int i = 0; i < l.n; i++) { char t[64], q[PATH]; shown(t, sizeof t, l.v[i].name); if (strcmp(t, want)) continue; if (join(q, f, l.v[i].name)) strcpy_s(path, PATH, q); return; }
+    const char* want = leaf(path); bool odd = strlen(want) == 127; for (const char* c = want; *c; c++) odd |= (BYTE)*c >= 128 || *c == '?'; if (!odd || exists(path)) return; char f[PATH]; strcpy_s(f, path); parent(f); Listing l; if (!list(f, l)) return;
+    for (int i = 0; i < l.n; i++) { char t[128], q[PATH]; shown(t, sizeof t, l.v[i].name); if (strcmp(t, want)) continue; if (join(q, f, l.v[i].name)) strcpy_s(path, PATH, q); return; }
 }
 static void rowPath(const shell::Page& p, int row, char* out)                             // the path of an entry, or of the page itself for its own rows
 {
@@ -60,7 +60,7 @@ static void fillFolder(shell::Page& p)
         const Entry& e = l.v[i]; if (!e.folder && (p.kind == PICK_FOLDER || !wanted(e.name, endings))) continue; if (seen++ < first) continue;
         if (seen > first + PER_PAGE) { int rest = 0; for (int k = i; k < l.n; k++) rest += l.v[k].folder || p.kind != PICK_FOLDER && wanted(l.v[k].name, endings); shell::Row* r = p.add("More", "%d more", rest); r->flags = shell::PAGE; r->id = p.kind; r->data = (ULONGLONG)(first + PER_PAGE) << 32 | (DWORD)p.data; break; }
         char s[24], t[24]; dateText(t, sizeof t, e.time); if (!e.folder) sizeText(s, sizeof s, e.size); const bool m = manage && marked(p.arg, e.name) >= 0;
-        char name[64]; shown(name, sizeof name, e.name); shell::Row* r = p.add(name, "%s%s%s%s", m ? "Marked, " : "", e.folder ? "Folder" : s, t[0] ? ", " : "", t); r->id = e.folder ? p.kind : MANAGE_ITEM; r->flags = e.folder || manage ? shell::PAGE : 0; r->data = e.folder ? (DWORD)p.data : 0;
+        char name[128]; shown(name, sizeof name, e.name); shell::Row* r = p.add(name, "%s%s%s%s", m ? "Marked, " : "", e.folder ? "Folder" : s, t[0] ? ", " : "", t); r->id = e.folder ? p.kind : MANAGE_ITEM; r->flags = e.folder || manage ? shell::PAGE : 0; r->data = e.folder ? (DWORD)p.data : 0;
         if (strlen(p.arg) + strlen(e.name) + 2 >= PATH) r->flags = shell::DIM;
     }
 }
@@ -132,7 +132,7 @@ static void option(shell::Page& p, DWORD id, const char* name, const char* detai
 static void fact(shell::Page& p, const char* name, const char* format, ...) { char t[64]; va_list a; va_start(a, format); _vsnprintf_s(t, sizeof t, _TRUNCATE, format, a); va_end(a); p.add(name, "%s", t); }   // can be chosen, because only the chosen row shows its detail; A does nothing on it
 static void fillItem(shell::Page& p)
 {
-    repair(p.arg); WIN32_FILE_ATTRIBUTE_DATA d; const Drive* v = driveOf(p.arg); const bool root = isRoot(p.arg); strncpy_s(p.title, root && v ? v->name : nameOf(p.arg), _TRUNCATE);
+    repair(p.arg); WIN32_FILE_ATTRIBUTE_DATA d; const Drive* v = driveOf(p.arg); const bool root = isRoot(p.arg); if (root && v) strcpy_s(p.title, v->name); else shown(p.title, sizeof p.title, leaf(p.arg));
     if (!v || !root && !GetFileAttributesExA(p.arg, GetFileExInfoStandard, &d)) { p.state = shell::FAILED; strcpy_s(p.note, "It is no longer there"); return; } const bool folder = root || d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY; strcpy_s(p.a, "Select"); char t[64];
     Xex x; const bool program = !folder && isXex(p.arg) && readXex(p.arg, x); if (program && !x.isDll()) option(p, DO_START, "Start", "Leaves Jupiter");
     if (folder && v->writable)
@@ -150,7 +150,7 @@ static void fillItem(shell::Page& p)
 static DWORD anyPad() { XINPUT_STATE s; for (DWORD i = 0; i < XUSER_MAX_COUNT; i++) if (XInputGetState(i, &s) == ERROR_SUCCESS) return i; return 0; }
 static bool askName(const char* title, const char* start, const char* folder, char* out)  // a new path in folder, checked
 {
-    char n[PATH - 20], typed[128], was[64]; const Volume v = volume(folder); shown(was, sizeof was, start); if (!shell::keyboard(anyPad(), title, was, typed, sizeof typed)) return false; stored(n, sizeof n, typed); const char* bad = badName(n, v); if (!bad && (!join(out, folder, n) || strlen(out) >= TOO_LONG)) bad = "The path would be too long"; if (bad) shell::toast("%s", bad); return !bad;
+    char n[PATH - 20], typed[256], was[PATH]; const Volume v = volume(folder); shown(was, sizeof was, start); if (!shell::keyboard(anyPad(), title, was, typed, sizeof typed)) return false; stored(n, sizeof n, typed); const char* bad = badName(n, v); if (!bad && (!join(out, folder, n) || strlen(out) >= TOO_LONG)) bad = "The path would be too long"; if (bad) shell::toast("%s", bad); return !bad;
 }
 static bool renameTo(const char* from, const char* to) { if (exists(to) && _stricmp(from, to)) { shell::toast("That name is taken"); return false; } if (!MoveFileA(from, to)) { shell::toast("It could not be renamed. It may be in use"); return false; } InterlockedIncrement(&changes); return true; }
 static bool makeFolder(const char* path) { if (exists(path)) { shell::toast("That name is taken"); return false; } if (!CreateDirectoryA(path, NULL)) { shell::toast("The folder could not be made (error %u)", GetLastError()); return false; } InterlockedIncrement(&changes); return true; }

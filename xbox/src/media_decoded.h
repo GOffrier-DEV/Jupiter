@@ -53,7 +53,7 @@ static DWORD WINAPI player(void*)
             result = 0; switch (o)
             {
             case PLAY: arrange(wantFirst); { const int want = way[at]; if (!begin()) result = ERROR_UNSUPPORTED_TYPE; else if (way[at] != want) result = ERROR_UNSUPPORTED_TYPE; } break;
-            case ARRANGE: if (count && (playing || paused)) { const int ahead = way[at]; arrange(heard); if (ahead != heard) { at = placeOf(ahead); if (wantShuffle && at > 1) { way[at] = way[1]; way[1] = ahead; at = 1; } } } break;   // the next song may be decoded already: then it stays the next one
+            case ARRANGE: if (count && (playing || paused)) { const int ahead = way[min(at, count - 1)]; arrange(heard); if (ahead != heard) { at = placeOf(ahead); if (wantShuffle && at > 1) { way[at] = way[1]; way[1] = ahead; at = 1; } } } break;   // the next song may be decoded already: then it stays the next one
             case STOP: quiet(); break; case PAUSE: if (playing) { voice->Stop(0); InterlockedExchange(&playing, 0); InterlockedExchange(&paused, 1); InterlockedIncrement(&change); } break; case GO_ON: if (paused) { voice->Start(0); InterlockedExchange(&paused, 0); InterlockedExchange(&playing, 1); InterlockedIncrement(&change); } break;
             case NEXT: case BEFORE: if (count && (playing || paused)) { at = placeOf(heard) + (o == NEXT ? 1 : -1); if (at >= count) at = 0; if (at < 0) at = count - 1; begin(); } break;
             }

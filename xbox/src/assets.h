@@ -13,6 +13,7 @@ struct Assets
 // The start, for tests/start_read.mjs, which reads it from the console's memory: what happened when, in ms since the console was switched on. A file: when, opening, reading, its slowest 256 KB and which one that was, KB
 struct Moment { char name[12]; DWORD at, open, read, slowest, which, kb; }; extern "C" volatile LONG jupiterMoments = 0; extern "C" Moment jupiterStart[64] = { 0 };
 static Moment* moment(const char* name) { const LONG i = InterlockedIncrement(&jupiterMoments) - 1; static Moment none; if (i >= 64) return &none; Moment& m = jupiterStart[i]; const char* s = strrchr(name, '\\'); strncpy_s(m.name, s ? s + 1 : name, _TRUNCATE); m.at = GetTickCount(); return &m; }
+#include "film_memory.h"
 static BYTE* readFile(const char* path, DWORD& size)
 {
     Moment& m = *moment(path);
@@ -21,7 +22,7 @@ static BYTE* readFile(const char* path, DWORD& size)
     size = GetFileSize(f, NULL); BYTE* p = (BYTE*)XPhysicalAlloc(size, MAXULONG_PTR, 0, PAGE_READWRITE); DWORD got = 0;
     if (!p) die(path); m.open = GetTickCount() - m.at; m.kb = size >> 10; const DWORD t = GetTickCount();
     for (DWORD at = 0; at < size; at += got) { const DWORD t0 = GetTickCount(), n = min(size - at, 256u << 10); if (!ReadFile(f, p + at, n, &got, NULL) || got != n) die(path); const DWORD d = GetTickCount() - t0; if (d > m.slowest) { m.slowest = d; m.which = at >> 18; } }
-    m.read = GetTickCount() - t; CloseHandle(f); return p;
+    m.read = GetTickCount() - t; CloseHandle(f); film_memory::openPath = path; film_memory::openFile = p; film_memory::openSize = size; return p;
 }
 
 // One allocation holding the base level followed by the mips, tiled level by level (the SDK's SimpleTexture layout).
@@ -30,34 +31,12 @@ template <class T> static BYTE* place(T* tex, UINT base, UINT mip, Assets& a)
     BYTE* mem = (BYTE*)XPhysicalAlloc(base + mip, MAXULONG_PTR, 4096, PAGE_READWRITE | PAGE_WRITECOMBINE);
     if (!mem) die("texture memory"); a.bytes += base + mip; return mem;
 }
-static D3DTexture* loadTexture(const BYTE*& src, Assets& a)
+static D3DTexture* loadTexture(const BYTE*& src, Assets& a)                              // from the file readFile() brought last; its memory goes while a film plays, see film_memory.h
 {
-    const DWORD* h = (const DWORD*)src; const UINT kind = h[0], n = h[1] & 0xffff, levels = h[2], m = h[1] >> 16 ? h[1] >> 16 : n; src += 16;   // header: kind, height << 16 | width (height 0 = square), levels, data bytes
-    static const D3DFORMAT fmt[5] = { (D3DFORMAT)MAKESRGBFMT(D3DFMT_DXT1), D3DFMT_DXN, D3DFMT_DXT5A, D3DFMT_DXT5, D3DFMT_DXT1 }; const UINT block = kind == 1 || kind == 3 ? 16 : 8;   // 0 PWL-gamma colour, 1 normals, 2 mask, 3 DXT5 linear, 4 DXT1 linear
-    D3DTexture* t = new D3DTexture; UINT base, mip;
-    XGSetTextureHeaderEx(n, m, levels, 0, fmt[kind], 0, 0, 0, XGHEADER_CONTIGUOUS_MIP_OFFSET, 0, t, &base, &mip);
-    BYTE* mem = place(t, base, mip, a);
-    for (UINT l = 0; l < levels; l++)
-    {
-        const UINT rows = max(1u, (max(1u, m >> l) + 3) / 4), pitch = max(1u, (max(1u, n >> l) + 3) / 4) * block;
-        XGTileTextureLevel(n, m, l, XGGetGpuFormat(fmt[kind]), 0, mem + (l ? base : 0) + XGGetMipLevelOffset(t, 0, l), NULL, src, pitch, NULL);
-        src += pitch * rows;
-    }
-    XGOffsetResourceAddress(t, mem); return t;
+    const DWORD* h = (const DWORD*)src; const UINT n = h[1] & 0xffff, m = h[1] >> 16 ? h[1] >> 16 : n; src += 16;   // header: kind, height << 16 | width (height 0 = square), levels, data bytes
+    D3DTexture* t = new D3DTexture; a.bytes += film_memory::add(t, src, h[0], n, m, h[2]); return t;
 }
-static D3DCubeTexture* loadCube(const BYTE*& src, UINT n, UINT levels, Assets& a)
-{
-    D3DCubeTexture* t = new D3DCubeTexture; UINT base, mip;
-    XGSetCubeTextureHeaderEx(n, levels, 0, D3DFMT_A8R8G8B8, 0, 0, 0, XGHEADER_CONTIGUOUS_MIP_OFFSET, t, &base, &mip);
-    BYTE* mem = place(t, base, mip, a);
-    for (UINT l = 0; l < levels; l++) for (UINT f = 0; f < 6; f++)
-    {
-        const UINT s = max(1u, n >> l);
-        XGTileTextureLevel(n, n, l, XGGetGpuFormat(D3DFMT_A8R8G8B8), 0, mem + (l ? base : 0) + XGGetMipLevelOffset(t, f, l), NULL, src, s * 4, NULL);
-        src += s * s * 4;
-    }
-    XGOffsetResourceAddress(t, mem); return t;
-}
+static D3DCubeTexture* loadCube(const BYTE*& src, UINT n, UINT levels, Assets& a, bool dxt5 = false) { D3DCubeTexture* t = new D3DCubeTexture; a.bytes += film_memory::add(t, src, dxt5 ? film_memory::CUBE_DXT5 : film_memory::CUBE, n, n, levels); return t; }   // file order is level, then face
 
 static void loadAssets(Assets& a)
 {

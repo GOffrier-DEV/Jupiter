@@ -1,0 +1,20 @@
+/* FreeType's own settings, less what subtitles do not need. No bytecode interpreter: libass asks for unhinted outlines, and programs inside a film's fonts are better not run */
+#include "../../build/subs/freetype-2.15.0/include/freetype/config/ftoption.h"
+#undef FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES
+#undef FT_CONFIG_OPTION_USE_LZW
+#undef FT_CONFIG_OPTION_USE_ZLIB
+#undef FT_CONFIG_OPTION_MAC_FONTS
+#undef FT_CONFIG_OPTION_GUESSING_EMBEDDED_RFORK
+#undef FT_CONFIG_OPTION_INCREMENTAL
+#undef FT_CONFIG_OPTION_SVG
+#undef TT_CONFIG_OPTION_EMBEDDED_BITMAPS
+#undef TT_CONFIG_OPTION_COLOR_LAYERS
+#undef TT_SUPPORT_COLRV1
+#undef TT_CONFIG_OPTION_BYTECODE_INTERPRETER
+#undef TT_CONFIG_OPTION_SUBPIXEL_HINTING
+#undef TT_USE_BYTECODE_INTERPRETER
+#undef TT_SUPPORT_SUBPIXEL_HINTING_MINIMAL
+#undef TT_CONFIG_OPTION_GX_VAR_SUPPORT
+#undef TT_CONFIG_OPTION_VARC
+#undef TT_CONFIG_OPTION_BDF
+#define FT_CONFIG_OPTION_NO_ASSEMBLER

@@ -1,17 +1,20 @@
-// What the full-screen film controls need from a player, and the one we have: the SDK's XAV player with the console's own decoder modules.
-// A second player only has to fill in a Player and be named in pick(). All functions run on the render thread, which owns the Direct3D device.
+// What the full-screen film controls need from a player, and the two we have: the film engine of a plugin, which is asked first, and the SDK's XAV player with the console's own decoder modules, which gets
+// what the engine refuses. All functions run on the render thread, which owns the Direct3D device.
 #pragma once
 #include <xav.h>
 #include <xaudio2.h>
 #include <xaudio2fx.h>
+#include <xdk.h>
+#include "../../sdk/jupiter_d3d.h"
 extern "C" HRESULT WINAPI D3DDevice_ResetLowPriorityQueues(D3DDevice* device, DWORD queues, DWORD entries, DWORD flags);
+extern "C" DWORD WINAPI D3DDevice_GetNumLowPriQueues(D3DDevice* device); int __cdecl D3DDevice_AnyLowPriorityWorkIsPending(D3DDevice* device); HRESULT __cdecl D3DDevice_InsertYieldPoint(D3DDevice* device, DWORD registers, DWORD untilFlip);
 extern "C" HRESULT __cdecl ExtraAVCodecs_Init(void);
 namespace media_player
 {
 static const D3DPRESENT_PARAMETERS* params;                                              // how the device was made; XAV wants to see it
 enum State { OPENING, PLAYING, PAUSED, BUFFERING, ENDED, FAILED };
 struct Info { State state; double at, length; bool canSeek; };                           // seconds; length 0 = not known
-struct Picture { D3DTexture* tex; float u0, v0, u1, v1, w, h; };                         // RGB; w and h in square pixels. Valid until the next call
+struct Picture { D3DTexture* tex; /* NULL: draw() does it */ float u0, v0, u1, v1, w, h; };                         // RGB; w and h in square pixels. Valid until the next call
 struct Sheet                                                                             // "Stats for nerds": two columns of names and values
 {
     struct Line { char name[20], value[72]; } line[2][18]; int n[2];
@@ -29,6 +32,8 @@ struct Player
     bool (*picture)(Picture& p);                                                         // false = none yet, or only sound
     void (*watch)(bool on); void (*stats)(Sheet& s);                                     // the statistics are wanted from now on; fill them in
     bool (*levels)(float* six);                                                          // the peaks of left, right, centre, bass, back left, back right now, 0..1. All three may be NULL
+    void (*draw)(float x, float y, float w, float h); const char* (*subtitle)(); ULONGLONG (*newest)();   // draw: a picture without a texture, into the current target, in its pixels. subtitle: lines to write below, or NULL. newest: changes with every new picture
+    int (*about)(int kind, int n, JupiterFilmTrack& t); bool (*track)(int kind, int n);   // kind 0 sound, 1 subtitles. about: how many the film has, and what number n is; -1 = this player cannot say. track: choose one, -1 = no subtitles
     void (*before)(); void (*after)();                                                   // each frame while open: before anything is drawn, and between the resolve and Swap. May be NULL
 };
 
@@ -63,6 +68,17 @@ static void modules(const char* when)                                           
 {
     static const char* const k[] = { "dash.ExtraAVCodecs.xex", "dash.ExtraAVCodecs2.xex" }; char t[96] = ""; for (int i = 0; i < 2; i++) { HANDLE h = NULL; if (XexGetModuleHandle(k[i], &h) == 0 && h) { strcat_s(t, k[i]); strcat_s(t, " "); } } sys::logf("media: decoder modules %s: %s\n", when, t[0] ? t : "none");
 }
+// The console's H.264 decoder draws in a low priority queue, and a device has none until asked. Found by the user's project Xbox360-GPU-Video-Decoding. It may only be there while the console's player has a film: with a queue,
+// every Swap makes the GPU stay with the queue until the picture is on the screen, also when the queue is empty. Then the GPU cannot begin the next refresh early, and our own films miss refreshes.
+static void queue(bool on)
+{
+    if (on == (D3DDevice_GetNumLowPriQueues(dev) != 0)) return; const DWORD t = GetTickCount(); if (!on) { while (D3DDevice_AnyLowPriorityWorkIsPending(dev) && GetTickCount() - t < 100) { D3DDevice_InsertYieldPoint(dev, 64, 0); dev->BlockUntilIdle(); } dev->BlockUntilIdle(); }
+    const bool left = !on && D3DDevice_AnyLowPriorityWorkIsPending(dev); const HRESULT q = D3DDevice_ResetLowPriorityQueues(dev, on, 1024, 0); sys::logf("media: low priority queue %s, %u ms, %08x%s\n", on ? "made" : "gone", GetTickCount() - t, q, left ? ", WORK WAS LEFT IN IT" : "");
+}
+static void soundWay()                                                                   // once: the films' way to the loudspeakers, with a volume and a level meter of its own. Both players use it
+{
+    if (engine || FAILED(XAudio2Create(&engine, 0, XAUDIO2_DEFAULT_PROCESSOR)) || FAILED(engine->CreateMasteringVoice(&master))) return; IUnknown* meter = NULL; if (SUCCEEDED(XAudio2CreateVolumeMeter(&meter)) && meter) { XAUDIO2_EFFECT_DESCRIPTOR d = { meter, FALSE, 6 }; XAUDIO2_EFFECT_CHAIN c = { 1, &d }; metered = SUCCEEDED(engine->CreateSubmixVoice(&mix, 6, 48000, 0, 0, NULL, &c)); meter->Release(); } if (!metered) engine->CreateSubmixVoice(&mix, 6, 48000);
+}
 static bool start()                                                                      // once; XAV asks XAM for dash.ExtraAVCodecs.xex here and for the second module when it needs it
 {
     if (ready) return true; modules("before"); XAVInit init; ZeroMemory(&init, sizeof init); init.pDevice = dev; init.pPresentParam = params;
@@ -70,12 +86,11 @@ static bool start()                                                             
     init.fGameMode = TRUE;
 #endif
     DWORD on[XAVMaxThreadTypes]; for (int i = 0; i < XAVMaxThreadTypes; i++) on[i] = c_dwUseDefaultAffinity; const HRESULT hr = XAVInitialize(&init, on); if (FAILED(hr)) { sys::logf("media: XAV did not start, %08x\n", hr); return false; } ready = true;
-    const HRESULT q = D3DDevice_ResetLowPriorityQueues(dev, 1, 1024, 0); if (FAILED(q)) sys::logf("media: no low priority queue, %08x\n", q);   // the H.264 decoder does its drawing there; a device has none until asked. Found by the user's project Xbox360-GPU-Video-Decoding
-    if (SUCCEEDED(XAudio2Create(&engine, 0, XAUDIO2_DEFAULT_PROCESSOR)) && SUCCEEDED(engine->CreateMasteringVoice(&master))) { IUnknown* meter = NULL; if (SUCCEEDED(XAudio2CreateVolumeMeter(&meter)) && meter) { XAUDIO2_EFFECT_DESCRIPTOR d = { meter, FALSE, 6 }; XAUDIO2_EFFECT_CHAIN c = { 1, &d }; metered = SUCCEEDED(engine->CreateSubmixVoice(&mix, 6, 48000, 0, 0, NULL, &c)); meter->Release(); } if (!metered) engine->CreateSubmixVoice(&mix, 6, 48000); } modules("after the start"); restoreCurve("after XAVInitialize"); return true;
+    soundWay(); modules("after the start"); restoreCurve("after XAVInitialize"); return true;
 }
 // The player goes, XAV and its sound engine stay for the life of the program: XAVShutdown unloads dash.ExtraAVCodecs.xex while one of its threads
 // still sleeps up to 30 s inside it, and that thread then wakes in memory that is gone.
-static void forget(); static void close() { forget(); if (shown) { shown->Release(); shown = NULL; } if (player) player->Stop(); if (frames) frames->Release(); if (status) status->Release(); if (player) { player->Shutdown(); player->Release(); } frames = NULL; status = NULL; player = NULL; restoreCurve("after a film"); }
+static void forget(); static void close() { InterlockedExchange(&media_supply::listening, 0); forget(); if (shown) { shown->Release(); shown = NULL; } if (player) player->Stop(); if (frames) frames->Release(); if (status) status->Release(); if (player) { player->Shutdown(); player->Release(); media_supply::clear(); } frames = NULL; status = NULL; player = NULL; queue(false); restoreCurve("after a film"); }
 // ---- "Stats for nerds". Everything here is measured or read from the player, its decoders and the sound engine; what one of them does not say is left out
 static char pictureIs[2][72], soundIs[2][72]; static double typeRate;                      // the formats: how it is stored, what the decoder makes of it
 static const char* nameOf(DWORD k, char* t, int cap)
@@ -99,6 +114,7 @@ static bool count(DWORD key, double& v)
     XAVPropertyValue p; if (!counts || FAILED(counts->GetValue(key, &p))) return false; switch (p.m_Type) { case XAVPropertyValue::UINT32Property: v = p.m_Value.uInt32Value; return true; case XAVPropertyValue::INT32Property: v = p.m_Value.iInt32Value; return true; case XAVPropertyValue::UINT64Property: v = (double)p.m_Value.uInt64Value; return true; case XAVPropertyValue::DOUBLEProperty: v = p.m_Value.flValue; return true; } return false;
 }
 static void watch(bool on) { if (metered) { if (on) mix->EnableEffect(0); else mix->DisableEffect(0); } }
+static void output(Sheet& s);
 static void stats(Sheet& s)
 {
     if (!player) return; if (!counts && FAILED(player->GetStats(&counts))) counts = NULL; if (counts) counts->Refresh(); double a = 0, b = 0, c = 0; char t[72]; JupiterFilmStats q; const char* who = NULL; const bool plugin = plugins::filmStats(q, who);
@@ -115,6 +131,10 @@ static void stats(Sheet& s)
         s.add(1, "Sound", "%s", soundIs[0][0] ? soundIs[0] : nameOf(media_supply::made[1].kind, t, sizeof t)); const bool his = media_supply::made[1].plugin && plugin && q.decodes; if (his) { s.add(1, "Decoder", "%s plugin", who); s.add(1, "Source", "%s", q.sound); if (q.decodedMs) s.add(1, "Decoder load", "%.1f%% of one thread", q.spentMs * 100.0 / q.decodedMs); s.add(1, "Decoded ahead", "%u ms", q.soundWaitingMs); } else s.add(1, "Decoder", media_supply::made[1].plugin ? "Plugin" : "Console");
         if (soundIs[1][0]) s.add(1, "Decoded to", "%s", soundIs[1]);
     }
+    output(s);
+}
+static void output(Sheet& s)
+{
     if (engine && master)
     {
         XAUDIO2_VOICE_DETAILS d; ZeroMemory(&d, sizeof d); master->GetVoiceDetails(&d); s.add(1, "Output", "%u Hz, %u ch", d.InputSampleRate, d.InputChannels); XAUDIO2_PERFORMANCE_DATA p; ZeroMemory(&p, sizeof p); engine->GetPerformanceData(&p);
@@ -126,13 +146,14 @@ static bool levels(float* to) { if (!metered) return false; float rms[6]; XAUDIO
 static char last[500]; static double lastFrom;                                              // for a second try with the plugin's reader
 static bool begin(const char* path, double from)
 {
-    if (!start()) return false; strncpy_s(media_supply::path, path, _TRUNCATE); events.refs = 1; events.fatal = 0; played = paused = false; HRESULT hr = CreateXAVPlayer(&player, &events, mix ? engine : NULL); if (FAILED(hr)) { player = NULL; return false; } if (mix) { mix->SetVolume(loud); player->SetAudioVoice(mix); }
+    if (!start()) return false; queue(true); strncpy_s(media_supply::path, path, _TRUNCATE); InterlockedExchange(&media_supply::listening, 1); events.refs = 1; events.fatal = 0; played = paused = false; HRESULT hr = CreateXAVPlayer(&player, &events, mix ? engine : NULL); if (FAILED(hr)) { player = NULL; close(); return false; } if (mix) { mix->SetVolume(loud); player->SetAudioVoice(mix); }
     if (FAILED(player->GetStatus(&status)) || FAILED(player->GetPlayerFrameInfo(&frames))) { close(); return false; } IXAVPropertyStore* ps = NULL; if (SUCCEEDED(player->GetPlayerPropertyStore(&ps)) && ps) { XAVPropertyValue v; v.m_Type = XAVPropertyValue::BOOLProperty; v.m_Value.fValue = FALSE; ps->SetValue(XAVOpenParamAutoDownloadCodecPack, &v);   // never fetch anything by itself
         XAVPropertyValue m; m.m_Type = XAVPropertyValue::UINT32Property; m.m_Value.uInt32Value = 1 << 1 | 1 << 2 | 1 << 5; const HRESULT k = ps->SetValue(XAVOpenParamDecoderWorkerThreadAffinityMask, &m); if (FAILED(k)) sys::logf("media: the decoder keeps its threads, %08x\n", k); ps->Release(); }   // its own choice is 0, 1 and 2, above our priority: on 0, where we draw, it made us miss refreshes
     hr = player->Open(path, from > 0 ? (ULONGLONG)(from * 1e7) : c_ullDefaultStartPosition); if (SUCCEEDED(hr)) hr = player->Play(); if (SUCCEEDED(hr)) return true; sys::logf("media: film not opened, %08x\n", hr); close(); return false;
 }
 // Before another program starts. A player that is only left behind makes the console wait more than 30 s for it. The decoder module gets one more user first, so that XAVShutdown leaves it in memory
-static void quit() { if (!ready) return; const DWORD t = GetTickCount(); close(); ExtraAVCodecs_Init(); XAVShutdown(); ready = false; sys::logf("media: XAV shut down in %u ms\n", GetTickCount() - t); }
+static bool whole;                                                                       // a try, only by "xav 0" in log.txt: XAV is shut down after each of its films and started anew for the next
+static void quit() { if (!ready) return; const DWORD t = GetTickCount(); close(); static bool kept; if (!kept) ExtraAVCodecs_Init(); kept = true; XAVShutdown(); ready = false; sys::logf("media: XAV shut down in %u ms\n", GetTickCount() - t); }
 static bool open(const char* path, double from) { InterlockedExchange(&media_supply::always, 0); strncpy_s(last, path, _TRUNCATE); lastFrom = from; return begin(path, from); }
 static void pause(bool on) { if (on) player->Pause(); else player->Play(); paused = on; }
 static bool seek(double to) { return SUCCEEDED(player->SeekAbsolute((ULONGLONG)(to * 1e7))); }
@@ -153,8 +174,43 @@ static bool picture(Picture& p)
 static void before() { const DWORD t = GetTickCount() - afterTick; if (t < 8) Sleep(8 - t); XAVPreRender(); }                    // XAV works between after() and here and wants 8 ms for it
 static void after() { afterTick = GetTickCount(); XAVPostRender(); }
 }
-static const Player xavPlayer = { xav::open, xav::close, xav::pause, xav::seek, xav::speed, xav::volume, xav::look, xav::picture, xav::watch, xav::stats, xav::levels, xav::before, xav::after };
 
-// Which player takes this file (a path or an http:// address). The place to name another one.
-static const Player* pick(const char*) { return &xavPlayer; }
+// ---- the film engine of a plugin first (JupiterFilmEngine in sdk/jupiter_plugin.h), and XAV for everything it refuses, at opening or later: from the same place, without a word to the user
+namespace first
+{
+static bool held;                                                                        // paused before the console's player took the film over: it opens playing, and is paused as soon as it can be
+#define FUNCTION(n) (const void*)n,
+static const void* const d3d[] = { JUPITER_D3D(FUNCTION) };                              // our Direct3D for the plugin, which must not bring its own
+#undef FUNCTION
+static bool on; static char path[500]; static double at; static JupiterFilmLook now; static JupiterFilmHost host;
+static void close() { if (on) { on = false; plugins::engineClose(); ZeroMemory(&now, sizeof now); } else { xav::close(); if (xav::whole) xav::quit(); } }
+static bool open(const char* p, double from)
+{
+    strncpy_s(path, p, _TRUNCATE); at = from; held = false; ZeroMemory(&now, sizeof now); on = false; if (_strnicmp(p, "http", 4))
+    {
+        xav::soundWay(); if (xav::mix) xav::mix->SetVolume(xav::loud); XVIDEO_MODE m; XGetVideoMode(&m); ZeroMemory(&host, sizeof host); host.size = sizeof host; host.device = dev; host.d3d = d3d; host.d3dCount = JUPITER_D3D_COUNT; host.d3dVersion = _XDK_VER; host.deviceSize = sizeof(D3DDevice); host.audio = xav::mix ? xav::engine : NULL; host.voice = xav::mix; host.speakers = plugins::speakers(); host.choose = media_tracks::first; host.user = (void*)media_files::hash(p); host.refresh = 1.0 / (m.RefreshRate > 40 ? m.RefreshRate : 60);
+        xav::queue(false); on = plugins::engineOpen(p, from, host);
+    }
+    if (on) sys::logf("media: a plugin plays this film\n"); return on || xav::open(p, from);
+}
+static void look(Info& i)
+{
+    if (!on) { xav::look(i); if (held && i.state == PLAYING) { held = false; xav::pause(true); i.state = PAUSED; } return; } plugins::engineLook(now); if (now.at > 0) at = now.at;
+    if (now.state == JUPITER_FILM_REFUSED) { sys::logf("media: the plugin's film engine: %s. The console's player at %.1f s\n", now.why ? now.why : "refused", at); close(); ZeroMemory(&i, sizeof i); if (xav::open(path, at)) { i.state = OPENING; xav::before(); } else i.state = FAILED; return; }   // before(): after() follows in this very picture, and the two belong together
+    if (now.state == JUPITER_FILM_FAILED) sys::logf("media: the film cannot go on: %s\n", now.why ? now.why : "?"); i.state = now.state == JUPITER_FILM_FAILED ? FAILED : (State)now.state; i.at = now.at; i.length = now.length; i.canSeek = now.canSeek != 0;
+}
+static void pause(bool p) { held = p && (on || held); if (on) plugins::enginePause(p); else xav::pause(p); } static bool seek(double to) { if (!on) return xav::seek(to); if (!plugins::engineSeek(to)) return false; at = to; return true; } static bool speed(float r) { return on ? plugins::engineSpeed(r) : xav::speed(r); }
+static bool picture(Picture& p) { if (!on) return xav::picture(p); if (!now.picture || now.width < 1 || now.height < 1) return false; ZeroMemory(&p, sizeof p); p.w = now.width; p.h = now.height; return true; }
+static void draw(float x, float y, float w, float h) { if (on) plugins::engineDraw(x, y, w, h); } static const char* subtitle() { return on ? now.subtitle : NULL; } static ULONGLONG newest() { return on ? now.picture : xav::status ? xav::status->GetLastFrame() : 0; }
+static int about(int kind, int n, JupiterFilmTrack& t) { return on ? plugins::engineAbout(kind, n, t) : -1; } static bool track(int kind, int n) { return on && plugins::engineTrack(kind, n); }   // XAV has no way to choose a track
+static void before() { if (on) plugins::engineRefresh(); else xav::before(); } static void after() { if (!on) xav::after(); }
+static void stats(Sheet& s)
+{
+    JupiterFilmFigures f; const char* who = NULL; if (!on || !plugins::engineFigures(f, who)) { if (!on) xav::stats(s); return; } f.picture[sizeof f.picture - 1] = f.sound[sizeof f.sound - 1] = 0;
+    s.add(0, "Picture", "%s", f.picture); s.add(0, "Decoder", "%s plugin, %.1f ms, at most %.1f", who, f.ms, f.worst); s.add(0, "Frame rate", "%.3f", f.fps); s.add(0, "Decoded", "%d frames, %d dropped", f.decoded, f.dropped); s.add(0, "Decoded ahead", "%d of %d frames", f.ready, f.queue); s.add(0, "Position", "%.2f s", now.at); s.add(0, "Bit rate", "%d kbit/s", f.kbits); s.add(0, "Read ahead", "%.1f s, %.1f MB", f.ahead, f.waiting / 1048576.0);
+    if (!f.sound[0]) s.add(1, "Sound", "none"); else { s.add(1, "Sound", "%s", f.sound); s.add(1, "Decoder", "%s plugin", who); s.add(1, "Decoded to", "%d Hz, %d ch", f.rate, f.channels); s.add(1, "Sound - picture", "%+.0f ms", f.soundMinusPicture * 1000); s.add(1, "Ran dry", "%d times", f.dry); } xav::output(s);
+}
+}
+static const Player thePlayer = { first::open, first::close, first::pause, first::seek, first::speed, xav::volume, first::look, first::picture, xav::watch, first::stats, xav::levels, first::draw, first::subtitle, first::newest, first::about, first::track, first::before, first::after };
+static const Player* pick(const char*) { return &thePlayer; }                            // which player takes this file (a path or an http:// address)
 }

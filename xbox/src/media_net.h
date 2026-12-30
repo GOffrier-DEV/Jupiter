@@ -62,12 +62,12 @@ static bool find()                                                              
 }
 
 // ---- lists
-struct Item { const char *id, *url; char title[64]; int kind; DWORD seconds; };          // kind 0 = folder; id and url point into the text
+struct Item { const char *id, *url; char title[128]; int kind; DWORD seconds; };          // kind 0 = folder; id and url point into the text
 struct Shelf { char* text; Item item[PAGE_ITEMS]; int n; DWORD total; bool ok; }; static Shelf* shelf[shell::MAX_DEPTH];
 static char* unescape(char* s)                                                           // &lt; and friends, in place
 {
     static const struct { const char* e; char c; } t[] = { { "&lt;", '<' }, { "&gt;", '>' }, { "&amp;", '&' }, { "&quot;", '"' }, { "&apos;", '\'' } }; char *r = s, *w = s;
-    while (*r) { if (*r == '&') { int i = 0; for (; i < 5; i++) if (!strncmp(r, t[i].e, strlen(t[i].e))) { *w++ = t[i].c; r += strlen(t[i].e); break; } if (i < 5) continue; if (r[1] == '#') { char* e; const DWORD v = r[2] == 'x' ? strtoul(r + 3, &e, 16) : strtoul(r + 2, &e, 10); if (*e == ';') { *w++ = v < 128 ? (char)v : '?'; r = e + 1; continue; } } } *w++ = *r++; } *w = 0; return s;
+    while (*r) { if (*r == '&') { int i = 0; for (; i < 5; i++) if (!strncmp(r, t[i].e, strlen(t[i].e))) { *w++ = t[i].c; r += strlen(t[i].e); break; } if (i < 5) continue; if (r[1] == '#') { char* e; const DWORD v = r[2] == 'x' ? strtoul(r + 3, &e, 16) : strtoul(r + 2, &e, 10); if (*e == ';') { int n = 0; letters::write(w, n, 8, v); w += n; r = e + 1; continue; } } } *w++ = *r++; } *w = 0; return s;
 }
 static void escape(char* to, int cap, const char* s) { int n = 0; for (; *s && n + 7 < cap; s++) { const char* e = *s == '<' ? "&lt;" : *s == '>' ? "&gt;" : *s == '&' ? "&amp;" : *s == '"' ? "&quot;" : NULL; if (e) { strcpy_s(to + n, cap - n, e); n += strlen(e); } else to[n++] = *s; } to[n] = 0; }
 static char* between(char* s, const char* open, const char* close, char*& after)         // the text of an element; cuts it off with a 0. open without its end, attributes may follow

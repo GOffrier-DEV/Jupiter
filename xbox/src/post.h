@@ -67,18 +67,18 @@ static void load()
     D3DSURFACE_PARAMETERS sp; ZeroMemory(&sp, sizeof sp); sp.Base = XGSurfaceSize(outW, outH, D3DFMT_A2B10G10R10, D3DMULTISAMPLE_NONE);
     if (sp.Base + XGSurfaceSize(BW, BH, D3DFMT_A16B16G16R16F, D3DMULTISAMPLE_NONE) > GPU_EDRAM_TILES) die("bloom does not fit EDRAM");
     CHECK(dev->CreateRenderTarget(BW, BH, D3DFMT_A16B16G16R16F, D3DMULTISAMPLE_NONE, 0, FALSE, &bloomRT, &sp));
-    CHECK(dev->CreateTexture(BW, BH, 1, 0, D3DFMT_A16B16G16R16F_EXPAND, 0, &bright, NULL));   // the _EXPAND formats are the half floats that can be filtered
-    for (int i = 0; i < 2; i++) for (int l = 0; l < 3; l++) CHECK(dev->CreateTexture(BW >> l, BH >> l, 1, 0, D3DFMT_A16B16G16R16F_EXPAND, 0, &wide[i][l], NULL));
+    film_memory::target(&bright, BW, BH, D3DFMT_A16B16G16R16F_EXPAND);   // the _EXPAND formats are the half floats that can be filtered
+    for (int i = 0; i < 2; i++) for (int l = 0; l < 3; l++) film_memory::target(&wide[i][l], BW >> l, BH >> l, D3DFMT_A16B16G16R16F_EXPAND);
 
     CHECK(dev->CreatePixelShader(g_post_jump_ps, &psJump)); CHECK(dev->CreatePixelShader(g_post_streak_ps, &psStreak)); CHECK(dev->CreatePixelShader(g_post_air_ps, &psAir));
     CHECK(dev->CreatePixelShader(g_post_smear_ps, &psSmear)); CHECK(dev->CreatePixelShader(g_post_meter_ps, &psMeter)); CHECK(dev->CreatePixelShader(g_post_iris_ps, &psIris));
     if (sp.Base + XGSurfaceSize(W / 2, H / 2, D3DFMT_A16B16G16R16F, D3DMULTISAMPLE_NONE) > GPU_EDRAM_TILES) die("smear does not fit EDRAM");
     CHECK(dev->CreateRenderTarget(W / 2, H / 2, D3DFMT_A16B16G16R16F, D3DMULTISAMPLE_NONE, 0, FALSE, &smearRT, &sp));   // same tiles as the bloom target, never at the same time
-    CHECK(dev->CreateTexture(W, H, 1, D3DUSAGE_DEPTHSTENCIL, D3DFMT_D24FS8, 0, &depth, NULL)); CHECK(dev->CreateTexture(W / 2, H / 2, 1, 0, D3DFMT_A16B16G16R16, 0, &smear, NULL));
-    CHECK(dev->CreateTexture(32, 32, 1, 0, D3DFMT_A16B16G16R16F_EXPAND, 0, &meter, NULL));
-    for (int i = 0; i < 2; i++) { CHECK(dev->CreateTexture(BW / 2, BH / 2, 1, 0, D3DFMT_A16B16G16R16F_EXPAND, 0, &air[i], NULL)); CHECK(dev->CreateTexture(BW / 2, BH / 2, 1, 0, D3DFMT_A16B16G16R16F_EXPAND, 0, &streak[i], NULL)); CHECK(dev->CreateTexture(32, 32, 1, 0, D3DFMT_A16B16G16R16F_EXPAND, 0, &iris[i], NULL)); }
+    film_memory::target(&depth, W, H, D3DFMT_D24FS8, D3DUSAGE_DEPTHSTENCIL); film_memory::target(&smear, W / 2, H / 2, D3DFMT_A16B16G16R16);
+    film_memory::target(&meter, 32, 32, D3DFMT_A16B16G16R16F_EXPAND);
+    for (int i = 0; i < 2; i++) { film_memory::target(&air[i], BW / 2, BH / 2, D3DFMT_A16B16G16R16F_EXPAND); film_memory::target(&streak[i], BW / 2, BH / 2, D3DFMT_A16B16G16R16F_EXPAND); film_memory::target(&iris[i], 32, 32, D3DFMT_A16B16G16R16F_EXPAND); }
     makeDust();
-    if (outW != W || outH != H) { ZeroMemory(&sp, sizeof sp); CHECK(dev->CreateRenderTarget(W, H, D3DFMT_A2B10G10R10, D3DMULTISAMPLE_NONE, 0, FALSE, &flatRT, &sp)); CHECK(dev->CreateTexture(W, H, 1, 0, D3DFMT_A2B10G10R10, 0, &flat, NULL)); CHECK(dev->CreatePixelShader(g_post_size_ps, &psSize)); }   // another size: finished at 1280x720 first, then scaled by a pass that reads 32 bits a pixel. Scaling the 64 bit scene inside the last pass made the dashboard miss refreshes at 1080p
+    if (outW != W || outH != H) { ZeroMemory(&sp, sizeof sp); CHECK(dev->CreateRenderTarget(W, H, D3DFMT_A2B10G10R10, D3DMULTISAMPLE_NONE, 0, FALSE, &flatRT, &sp)); film_memory::target(&flat, W, H, D3DFMT_A2B10G10R10); CHECK(dev->CreatePixelShader(g_post_size_ps, &psSize)); }   // another size: finished at 1280x720 first, then scaled by a pass that reads 32 bits a pixel. Scaling the 64 bit scene inside the last pass made the dashboard miss refreshes at 1080p
 
     DWORD size; BYTE* file = readFile("game:\\media\\grade.bin", size); const DWORD* h = (const DWORD*)file; const UINT n = h[1], bytes = n * n * n * 8; grainSize = h[3];
     if (h[0] != 'GRD1' || n != 32 || POST_TABLE >= h[2] || size != 16 + h[2] * bytes + grainSize * grainSize * 4) die("grade.bin layout");
@@ -183,7 +183,7 @@ static void render(const Frame& f, float gpuMs, bool dropped, bool stats)
     }
     if (parts & IRIS)
     {
-        static int now; const float rate[4] = { irisReady ? 1 - expf(-f.dt * 1.6f) : 1, 0, 0, 0 }; irisReady = true;
+        static int now; const float rate[4] = { !irisReady ? 1 : film_memory::settled ? 1 - expf(-f.dt * 1.6f) : 1.0f / film_memory::hidden, 0, 0, 0 }; irisReady = true;   // unseen pictures after a film: their plain average
         bind(0, &sceneView, D3DTEXF_LINEAR, D3DTADDRESS_CLAMP); pass(psMeter, 32, 32, meter);
         bind(0, meter, D3DTEXF_LINEAR, D3DTADDRESS_CLAMP); bind(1, iris[now], D3DTEXF_POINT, D3DTADDRESS_CLAMP); dev->SetPixelShaderConstantF(0, rate, 1); pass(psIris, 32, 32, iris[now ^ 1]);
         now ^= 1; bind(3, iris[now], D3DTEXF_POINT, D3DTADDRESS_CLAMP);
@@ -191,9 +191,9 @@ static void render(const Frame& f, float gpuMs, bool dropped, bool stats)
 
     // a tight core, a glow, a veil. The core is redder: light that went through the emulsion and came back.
     const float sg = parts & STREAK ? STREAK_GAIN * settings::dust() : 0;
-    float m[16] = { .115f, .092f, .080f, exposure,  .100f, .090f, .084f, 0,  .098f, .092f, .090f, 0,  .75f * sg, .85f * sg, sg, parts & IRIS ? 1.0f : 0.0f };
+    float m[16] = { .115f, .092f, .080f, exposure,  .100f, .090f, .084f, film_memory::fade,  .098f, .092f, .090f, 0,  .75f * sg, .85f * sg, sg, parts & IRIS ? 1.0f : 0.0f };
 #ifdef POST_NOBLOOM
-    for (int i = 0; i < 12; i++) if (i != 3) m[i] = 0;
+    for (int i = 0; i < 12; i++) if (i != 3 && i != 7) m[i] = 0;
 #endif
     dev->SetPixelShaderConstantF(0, m, 4); bind(4, parts & AIR ? (D3DBaseTexture*)air[0] : NULL, D3DTEXF_LINEAR, D3DTADDRESS_CLAMP); bind(5, streak[1], D3DTEXF_LINEAR, D3DTADDRESS_CLAMP);
     for (int i = 0; i < 3; i++) bind(i, wide[1][i], D3DTEXF_LINEAR, D3DTADDRESS_CLAMP);

@@ -81,11 +81,11 @@ float4 ps(float2 uv : TEXCOORD0) : COLOR0 {     // k0.z = centre weight, k1.. = 
 sampler2D gIris : register(s3);
 sampler2D gAir : register(s4);
 sampler2D gStreak : register(s5);
-float4 ps(float2 uv : TEXCOORD0) : COLOR0 {     // k0-k2 = colour of each scale, k0.w = exposure, k3 = streak colour, k3.w = 1: meter the scene
+float4 ps(float2 uv : TEXCOORD0) : COLOR0 {     // k0-k2 = colour of each scale, k0.w = exposure, k1.w = 0 to 1: fades in after a film, k3 = streak colour, k3.w = 1: meter the scene
     float2 d = (uv - .5) * float2(1.1111, 1), m = tex2D(gIris, .5).rg;
     // the slow iris, and a limiter that catches sudden flashes and blackouts
     float r = m.y / max(m.x, .004), a = clamp(.075 / max(m.x, .004), .5, 1.35) * (r > 1.25 ? pow(1.25 / r, .85) : r < .7 ? min(sqrt(.7 / max(r, .001)), 1.5) : 1);
-    float e = lerp(k[0].w, 1.05 * a, k[3].w) * (1 - .35 * smoothstep(.08, .62, dot(d, d) * 1.6));
+    float e = lerp(k[0].w, 1.05 * a, k[3].w) * (1 - .35 * smoothstep(.08, .62, dot(d, d) * 1.6)) * k[1].w;
     return float4((tex2D(g0, uv).rgb * k[0].rgb + tex2D(g1, uv).rgb * k[1].rgb + tex2D(g2, uv).rgb * k[2].rgb + tex2D(gAir, uv).rgb + tex2D(gStreak, uv).rgb * k[3].rgb) * e, e);
 }
 #else

@@ -8,7 +8,8 @@ namespace media_tags
 {
 typedef unsigned short U16;
 struct McIo { void* h; int (*read)(void* h, unsigned char* to, int n); int (*seek)(void* h, unsigned at); unsigned size; };   // read: short only at the end of the file; seek: from the start, 0 = failed; size 0 = unknown
-struct Tags { U16 title[40], artist[40], album[40], albumArtist[40], genre[40]; unsigned track, disc, ms; };   // 0: not there
+enum { TAG = 128 };
+struct Tags { U16 title[TAG], artist[TAG], album[TAG], albumArtist[TAG], genre[TAG]; unsigned track, disc, ms; };   // 0: not there
 struct Wav { unsigned rate, channels, bits, frame; bool isFloat; unsigned dataPos, dataSize, left; };
 
 typedef unsigned char U8;
@@ -86,13 +87,13 @@ static void Text(U16* to, const U8* p, int n)
         }
         j += more + 1;
     }
-    while (i < n && k < 39 && p[i]) {
+    while (i < n && k < TAG - 2 && p[i]) {
         U32 c = p[i++];
         if (utf && c >= 0x80) {
             int more = c < 0xE0 ? 1 : c < 0xF0 ? 2 : 3;
             c &= 0x3F >> more;
             while (more--) c = (c << 6) | (p[i++] & 63);
-            if (c >= 0x10000) c = '?';
+            if (c >= 0x10000) { to[k++] = (U16)(0xD7C0 + (c >> 10)); c = 0xDC00 | (c & 0x3FF); }
         }
         to[k++] = (U16)(c < 32 ? ' ' : c);
     }
@@ -115,7 +116,7 @@ static U32 Number(const U8* p, int n)
 
 static void Comments(Src& s, U32 size, Tags& t)     // Vorbis comments, in FLAC and Opus alike
 {
-    U8 b[240];
+    U8 b[480];
     U32 n, count;
     if (size < 8 || !s.Get(b, 4) || (n = L32(b)) > size - 8 || !s.Get(NULL, n) || !s.Get(b, 4)) return;
     count = L32(b);
@@ -215,13 +216,13 @@ static void Id3(Src& s, U32 size, Tags& t)          // ID3 chunk of a WAV: INFO 
         size -= 10;
         if (n > size) return;
         size -= n;
-        U16 disc[40], *to = !memcmp(b, "TPE2", 4) ? t.albumArtist : !memcmp(b, "TPOS", 4) ? disc : NULL;
+        U16 disc[TAG], *to = !memcmp(b, "TPE2", 4) ? t.albumArtist : !memcmp(b, "TPOS", 4) ? disc : NULL;
         U32 k = !to ? 0 : n < sizeof(b) ? n : sizeof(b), i = 0;
         if ((k && !s.Get(b, k)) || !s.Get(NULL, n - k)) return;
         if (!k) continue;
         if (b[0] == 0 || b[0] == 3) Text(to, b + 1, (int)k - 1);
         else {
-            if (b[0] == 1 && k > 2 && b[1] == 0xFF) for (; i < 39 && 4 + 2 * i < k; i++) to[i] = (U16)L16(b + 3 + 2 * i);
+            if (b[0] == 1 && k > 2 && b[1] == 0xFF) for (; i < TAG - 1 && 4 + 2 * i < k; i++) to[i] = (U16)L16(b + 3 + 2 * i);
             to[i] = 0;
         }
         if (to == disc) for (t.disc = i = 0; i < 2 && disc[i] >= '0' && disc[i] <= '9'; i++) t.disc = t.disc * 10 + disc[i] - '0';

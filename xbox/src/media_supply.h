@@ -7,7 +7,8 @@ struct IMFByteStream; struct IPropertyStore; struct XmfPlayerCodecPackLoadFailur
 namespace media_supply
 {
 struct Made { volatile LONG kind, plugin; IMFTransform* volatile it; }; static Made made[2];   // the decoders of this film, picture and sound. "it" is held only until its formats were read
-static void note(int i, DWORD kind, bool plugin, IMFTransform* t) { if (t) t->AddRef(); IMFTransform* was = (IMFTransform*)InterlockedExchangePointer((void* volatile*)&made[i].it, t); if (was) was->Release(); made[i].kind = (LONG)kind; made[i].plugin = plugin; }
+static volatile LONG listening;                                                          // a film is open: what XAV makes after it was closed is not kept
+static void note(int i, DWORD kind, bool plugin, IMFTransform* t) { if (!listening) t = NULL; if (t) t->AddRef(); IMFTransform* was = (IMFTransform*)InterlockedExchangePointer((void* volatile*)&made[i].it, t); if (was) was->Release(); if (t && !listening) { t = (IMFTransform*)InterlockedExchangePointer((void* volatile*)&made[i].it, NULL); if (t) t->Release(); } made[i].kind = (LONG)kind; made[i].plugin = plugin; }
 static volatile LONG reader;                                                             // 1: the plugin reads the file
 static void clear() { note(0, 0, false, NULL); note(1, 0, false, NULL); reader = 0; }
 static char path[500]; static volatile LONG always;                                      // the film that is being opened; always: XAV's own reader has failed with it

@@ -13,7 +13,7 @@ enum { FILM = 1, SONG = 2, PICTURE = 4, ALL = 7, MAX_FOLDERS = 48, MAX_MARKS = 6
 struct Drive { const char *link, *device, *name; bool here; ULONGLONG free, total; DWORD serial; };
 static Drive drive[DRIVES] = { { "jmhdd:", "\\Device\\Harddisk0\\Partition1", "Hard drive" }, { "jmusb0:", "\\Device\\Mass0", "USB drive" }, { "jmusb1:", "\\Device\\Mass1", "USB drive 2" }, { "jmusb2:", "\\Device\\Mass2", "USB drive 3" } };
 struct Film { char path[260]; ULONGLONG size; };
-struct Song { char path[260], title[40], artist[40], album[40]; DWORD track, ms, size; };
+struct Song { char path[260], title[128], artist[128], album[128]; DWORD track, ms, size; };
 struct Album { char path[260], first[80]; int count; };                                   // a folder with pictures; first = file name for the little picture
 struct Folder { char path[260]; int kinds; };                                            // added by the user
 struct Mark { DWORD key, seconds; };                                                     // where a film was left
@@ -26,7 +26,7 @@ static Folder folder[MAX_FOLDERS]; static int folders; static Mark mark[MAX_MARK
 // ---- text
 static const char* leaf(const char* p) { const char* s = p; for (; *p; p++) if (*p == '\\') s = p + 1; return s; }
 static const char* dot(const char* p) { const char *n = leaf(p), *d = NULL; for (; *n; n++) if (*n == '.') d = n; return d ? d + 1 : ""; }
-static void stem(char* to, int cap, const char* path) { strncpy_s(to, cap, leaf(path), _TRUNCATE); char* d = strrchr(to, '.'); if (d && d != to) *d = 0; }
+static void stem(char* to, int cap, const char* path) { char s[260]; strncpy_s(s, leaf(path), _TRUNCATE); char* d = strrchr(s, '.'); if (d && d != s) *d = 0; letters::copy(to, cap, s); }
 static void parent(char* to, int cap, const char* path) { strncpy_s(to, cap, path, _TRUNCATE); char* s = strrchr(to, '\\'); if (s) *s = 0; }
 static bool join(char* to, const char* a, const char* b) { const size_t n = strlen(a); if (n + strlen(b) + 2 > 260) return false; strcpy_s(to, 260, a); if (n && a[n - 1] != '\\') strcat_s(to, 260, "\\"); strcat_s(to, 260, b); return true; }
 static int kindOf(const char* name)
@@ -40,20 +40,23 @@ static void timeText(char* to, int cap, DWORD s) { if (s >= 3600) _snprintf_s(to
 static DWORD hash(const char* s) { DWORD h = 2166136261u; for (; *s; s++) h = (h ^ (BYTE)tolower((BYTE)*s)) * 16777619u; return h ? h : 1; }
 
 // ---- media.txt: one fact per line
-static void save()
+enum { FILM_LINES = 14000 };
+static void save()                                                                       // worker thread
 {
     HANDLE f = CreateFileA(MEDIA_HOME "media.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); if (f == INVALID_HANDLE_VALUE) { sys::logf("media: settings not saved, error %u\n", GetLastError()); return; }
     char s[320]; DWORD g; _snprintf_s(s, sizeof s, _TRUNCATE, "shuffle %d\r\nrepeat %d\r\nvolume %d\r\n", shuffle, repeat, volume); WriteFile(f, s, strlen(s), &g, NULL); EnterCriticalSection(&lock);
-    for (int i = 0; i < folders; i++) { _snprintf_s(s, sizeof s, _TRUNCATE, "folder %d %s\r\n", folder[i].kinds, folder[i].path); WriteFile(f, s, strlen(s), &g, NULL); } for (int i = 0; i < marks; i++) { _snprintf_s(s, sizeof s, _TRUNCATE, "left %u %u\r\n", mark[i].key, mark[i].seconds); WriteFile(f, s, strlen(s), &g, NULL); } LeaveCriticalSection(&lock); CloseHandle(f);
+    for (int i = 0; i < folders; i++) { _snprintf_s(s, sizeof s, _TRUNCATE, "folder %d %s\r\n", folder[i].kinds, folder[i].path); WriteFile(f, s, strlen(s), &g, NULL); } for (int i = 0; i < marks; i++) { _snprintf_s(s, sizeof s, _TRUNCATE, "left %u %u\r\n", mark[i].key, mark[i].seconds); WriteFile(f, s, strlen(s), &g, NULL); } LeaveCriticalSection(&lock);
+    static char t[FILM_LINES]; const int n = media_tracks::lines(t, sizeof t); WriteFile(f, t, n, &g, NULL); CloseHandle(f);
 }
 static void restore()
 {
-    HANDLE f = CreateFileA(MEDIA_HOME "media.txt", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL); if (f == INVALID_HANDLE_VALUE) return; static char s[24000]; DWORD g = 0; ReadFile(f, s, sizeof s - 1, &g, NULL); CloseHandle(f); s[g] = 0;
+    HANDLE f = CreateFileA(MEDIA_HOME "media.txt", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL); if (f == INVALID_HANDLE_VALUE) return; static char s[24000 + FILM_LINES]; DWORD g = 0; ReadFile(f, s, sizeof s - 1, &g, NULL); CloseHandle(f); s[g] = 0;
     for (char* p = s; *p;)
     {
         char* e = p; while (*e && *e != '\r' && *e != '\n') e++; const char c = *e; *e = 0; int k = 0; unsigned a = 0, b = 0;
         if (!strncmp(p, "folder ", 7) && p[7] >= '1' && p[7] <= '7' && p[8] == ' ' && folders < MAX_FOLDERS) { folder[folders].kinds = p[7] - '0'; strncpy_s(folder[folders++].path, p + 9, _TRUNCATE); }
         else if (sscanf_s(p, "left %u %u", &a, &b) == 2 && marks < MAX_MARKS) { mark[marks].key = a; mark[marks++].seconds = b; }
+        else if (media_tracks::line(p)) {}
         else if (sscanf_s(p, "shuffle %d", &k) == 1) shuffle = k != 0; else if (sscanf_s(p, "repeat %d", &k) == 1) repeat = k != 0; else if (sscanf_s(p, "volume %d", &k) == 1) volume = max(0, min(100, k));
         p = e + (c != 0); while (*p == '\r' || *p == '\n') p++;
     }
@@ -77,12 +80,11 @@ static void shown(char* to, int cap, const char* path) { const char* d = driveNa
 // ---- tags
 typedef media_image::Input Input;
 static void tidy(char* s) { int n = strlen(s); while (n && (BYTE)s[n - 1] <= ' ') s[--n] = 0; int k = 0; while (s[k] && (BYTE)s[k] <= ' ') k++; if (k) memmove(s, s + k, n - k + 1); }
-static void tagText(char* to, int cap, const BYTE* s, int n, int coding)                  // 0 Latin-1, 1 UTF-16 with mark, 2 UTF-16 big, 3 UTF-8, 4 UTF-16 little
+static void tagText(char* to, int cap, const BYTE* s, int n, int coding)                  // 0 Latin-1, 1 UTF-16 with mark, 2 UTF-16 big, 3 UTF-8, 4 UTF-16 little. What says Latin-1 and is UTF-8 is read as UTF-8
 {
     int k = 0; bool little = coding == 4; if (coding == 1 && n >= 2) { little = s[0] == 0xff; if (s[0] >= 0xfe) { s += 2; n -= 2; } }
-    if (coding == 0 || coding > 4) while (n-- > 0 && *s && k + 1 < cap) to[k++] = *s++;
-    else if (coding == 3) while (n > 0 && *s && k + 1 < cap) { int c = *s++, more = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0; n--; if (more) { c &= 63 >> more; while (more-- && n > 0) { c = c << 6 | (*s++ & 63); n--; } } to[k++] = sys::latin((WCHAR)min(c, 0xffff)); }
-    else for (; n >= 2 && k + 1 < cap; s += 2, n -= 2) { const int c = little ? s[0] | s[1] << 8 : s[0] << 8 | s[1]; if (!c) break; to[k++] = sys::latin((WCHAR)c); }
+    if (coding == 0 || coding == 3 || coding > 4) { char b[520]; n = max(0, min(n, (int)sizeof b - 1)); memcpy(b, s, n); b[n] = 0; if (coding == 3) letters::whole(b, n + 1); const char* p = b; while (const UINT c = letters::next(p)) if (!letters::add(to, k, cap, c)) break; }
+    else for (; n >= 2; s += 2, n -= 2) { UINT c = little ? s[0] | s[1] << 8 : s[0] << 8 | s[1]; if (!c) break; if (c >= 0xD800 && c < 0xDC00 && n >= 4) { const UINT d = little ? s[2] | s[3] << 8 : s[2] << 8 | s[3]; if (d >= 0xDC00 && d < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00); s += 2; n -= 2; } } if (!letters::add(to, k, cap, c)) break; }
     to[k] = 0; tidy(to);
 }
 static void mp3(Input& in, Song& s)
@@ -95,7 +97,7 @@ static void mp3(Input& in, Song& s)
         {
             memset(h, 0, 10); in.read(h, head); if (!h[0]) break; const DWORD n = v == 2 ? h[3] << 16 | h[4] << 8 | h[5] : v == 4 ? h[4] << 21 | h[5] << 14 | h[6] << 7 | h[7] : h[4] << 24 | h[5] << 16 | h[6] << 8 | h[7]; if (n > end) break; at += head + n;
             char* to = NULL; bool track = false, len = false; if (v == 2) { to = !memcmp(h, "TT2", 3) ? s.title : !memcmp(h, "TP1", 3) ? s.artist : !memcmp(h, "TAL", 3) ? s.album : NULL; track = !memcmp(h, "TRK", 3); } else { to = !memcmp(h, "TIT2", 4) ? s.title : !memcmp(h, "TPE1", 4) ? s.artist : !memcmp(h, "TALB", 4) ? s.album : NULL; track = !memcmp(h, "TRCK", 4); len = !memcmp(h, "TLEN", 4); }
-            if ((to || track || len) && n > 1 && n < sizeof b) { in.read(b, n); char t[40]; tagText(to ? to : t, 40, b + 1, n - 1, b[0]); if (track) s.track = atoi(t); if (len) s.ms = atoi(t); } else if (n < 4096) in.skip(n); else in.seek(at);
+            if ((to || track || len) && n > 1 && n < sizeof b) { in.read(b, n); char t[40]; tagText(to ? to : t, to ? sizeof s.title : sizeof t, b + 1, n - 1, b[0]); if (track) s.track = atoi(t); if (len) s.ms = atoi(t); } else if (n < 4096) in.skip(n); else in.seek(at);
         }
         at = end;
     }
@@ -115,8 +117,8 @@ static void wma(Input& in, Song& s)
         in.seek(at); in.read(g, 16); const DWORD size = in.le32(); in.skip(4); if (size < 24 || size > 1 << 24) return; at += size; const DWORD len = min(size - 24, 32768u); const bool desc = g[0] == 0x33 && g[1] == 0x26 && g[2] == 0xb2, more = g[0] == 0x40 && g[1] == 0xa4 && g[2] == 0xd0, prop = g[0] == 0xa1 && g[1] == 0xdc && g[2] == 0xab; if (!desc && !more && !prop) continue;
         b = new BYTE[len + 2]; in.read(b, len);
         if (prop && len >= 64) { ULONGLONG t = 0, p = 0; for (int k = 7; k >= 0; k--) { t = t << 8 | b[40 + k]; p = p << 8 | b[56 + k]; } t /= 10000; s.ms = (DWORD)(t > p ? t - p : t); }
-        if (desc && len >= 10) { const DWORD a = b[0] | b[1] << 8, c = b[2] | b[3] << 8; if (10 + a + c <= len) { tagText(s.title, 40, b + 10, a, 4); tagText(s.artist, 40, b + 10 + a, c, 4); } }
-        if (more) { DWORD o = 2; const int k = b[0] | b[1] << 8; for (int j = 0; j < k && o + 6 < len; j++) { const DWORD nl = b[o] | b[o + 1] << 8; char name[32]; if (o + 6 + nl > len) break; tagText(name, 32, b + o + 2, nl, 4); o += 2 + nl; const DWORD type = b[o] | b[o + 1] << 8, vl = b[o + 2] | b[o + 3] << 8; o += 4; if (o + vl > len) break; if (!strcmp(name, "WM/AlbumTitle") && !type) tagText(s.album, 40, b + o, vl, 4); if (!strcmp(name, "WM/TrackNumber")) { if (type) s.track = b[o]; else { char t[8]; tagText(t, 8, b + o, vl, 4); s.track = atoi(t); } } o += vl; } }
+        if (desc && len >= 10) { const DWORD a = b[0] | b[1] << 8, c = b[2] | b[3] << 8; if (10 + a + c <= len) { tagText(s.title, sizeof s.title, b + 10, a, 4); tagText(s.artist, sizeof s.artist, b + 10 + a, c, 4); } }
+        if (more) { DWORD o = 2; const int k = b[0] | b[1] << 8; for (int j = 0; j < k && o + 6 < len; j++) { const DWORD nl = b[o] | b[o + 1] << 8; char name[32]; if (o + 6 + nl > len) break; tagText(name, 32, b + o + 2, nl, 4); o += 2 + nl; const DWORD type = b[o] | b[o + 1] << 8, vl = b[o + 2] | b[o + 3] << 8; o += 4; if (o + vl > len) break; if (!strcmp(name, "WM/AlbumTitle") && !type) tagText(s.album, sizeof s.album, b + o, vl, 4); if (!strcmp(name, "WM/TrackNumber")) { if (type) s.track = b[o]; else { char t[8]; tagText(t, 8, b + o, vl, 4); s.track = atoi(t); } } o += vl; } }
         delete[] b;
     }
 }
@@ -124,7 +126,7 @@ static int tagRead(void* h, unsigned char* to, int n) { Input& in = *(Input*)h; 
 static int tagSeek(void* h, unsigned at) { Input& in = *(Input*)h; if (at >= in.base && at <= in.base + in.have) in.at = at - (DWORD)in.base; else in.seek(at); return 1; }
 static void other(Input& in, Song& s)                                                    // WAV, FLAC, Opus: the console plays them only with the NXEfix plugin
 {
-    media_tags::McIo io = { &in, tagRead, tagSeek, s.size }; media_tags::Tags t; if (!media_tags::ReadTags(&io, t)) return; sys::narrow(s.title, 40, (WCHAR*)t.title); sys::narrow(s.artist, 40, (WCHAR*)(t.albumArtist[0] ? t.albumArtist : t.artist)); sys::narrow(s.album, 40, (WCHAR*)t.album); s.track = t.track + (t.disc > 1 ? t.disc * 1000 : 0); s.ms = t.ms;
+    media_tags::McIo io = { &in, tagRead, tagSeek, s.size }; media_tags::Tags t; if (!media_tags::ReadTags(&io, t)) return; sys::narrow(s.title, sizeof s.title, (WCHAR*)t.title); sys::narrow(s.artist, sizeof s.artist, (WCHAR*)(t.albumArtist[0] ? t.albumArtist : t.artist)); sys::narrow(s.album, sizeof s.album, (WCHAR*)t.album); s.track = t.track + (t.disc > 1 ? t.disc * 1000 : 0); s.ms = t.ms;
 }
 static bool byPlugin(Song& s)                                                              // false: not a song it can play
 {
@@ -134,7 +136,7 @@ static bool known(const char* e) { return !_stricmp(e, "mp3") || !_stricmp(e, "w
 static bool readTags(Song& s)                                                             // false: only looks like a song
 {
     if (!known(dot(s.path)) && !byPlugin(s)) return false;
-    Input in; if (known(dot(s.path)) && in.open(s.path)) { const char* e = dot(s.path); if (!_stricmp(e, "wma")) wma(in, s); else if (!_stricmp(e, "mp3")) mp3(in, s); else other(in, s); } in.close(); if (!s.title[0]) stem(s.title, 40, s.path);
+    Input in; if (known(dot(s.path)) && in.open(s.path)) { const char* e = dot(s.path); if (!_stricmp(e, "wma")) wma(in, s); else if (!_stricmp(e, "mp3")) mp3(in, s); else other(in, s); } in.close(); if (!s.title[0]) stem(s.title, sizeof s.title, s.path);
     if (!s.album[0]) { char d[260]; parent(d, 260, s.path); const char* l = leaf(d); if (!strchr(l, ':')) strncpy_s(s.album, l, _TRUNCATE); } return true;
 }
 

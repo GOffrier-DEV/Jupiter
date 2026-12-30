@@ -1,0 +1,3665 @@
+diff --git a/libavcodec/Makefile b/libavcodec/Makefile
+--- a/libavcodec/Makefile
++++ b/libavcodec/Makefile
+@@ -31,6 +31,7 @@ OBJS = ac3_parser.o                                                     \
+        adts_parser.o                                                    \
+        allcodecs.o                                                      \
+        avcodec.o                                                        \
++       xenon_av.o                                                       \
+        avdct.o                                                          \
+        packet.o                                                         \
+        bitstream.o                                                      \
+@@ -425,11 +426,7 @@ OBJS-$(CONFIG_H263_ENCODER)            += mpeg4video.o  \
+                                           h263.o ituh263enc.o h263data.o
+ OBJS-$(CONFIG_H263_V4L2M2M_DECODER)    += v4l2_m2m_dec.o
+ OBJS-$(CONFIG_H263_V4L2M2M_ENCODER)    += v4l2_m2m_enc.o
+-OBJS-$(CONFIG_H264_DECODER)            += h264dec.o h264_cabac.o h264_cavlc.o \
+-                                          h264_direct.o h264_loopfilter.o  \
+-                                          h264_mb.o h264_picture.o \
+-                                          h264_refs.o \
+-                                          h264_slice.o h264data.o h274.o
++OBJS-$(CONFIG_H264_DECODER)            += h264dec.o h264_cabac.o h264_cabac_simple.o h264_cabac_rec.o h264_cavlc_rec.o h264_cabac_rec10.o h264_cavlc_rec10.o h264_cabac_recf.o h264_cavlc_recf.o jxh264_av.o h264_cavlc.o h264_direct.o h264_loopfilter.o h264_mb.o h264_picture.o h264_refs.o h264_slice.o h264data.o h274.o
+ OBJS-$(CONFIG_H264_AMF_ENCODER)        += amfenc_h264.o
+ OBJS-$(CONFIG_H264_AMF_DECODER)        += amfdec.o
+ OBJS-$(CONFIG_H264_CUVID_DECODER)      += cuviddec.o
+@@ -783,7 +780,7 @@ OBJS-$(CONFIG_VB_DECODER)              += vb.o
+ OBJS-$(CONFIG_VBN_DECODER)             += vbndec.o
+ OBJS-$(CONFIG_VBN_ENCODER)             += vbnenc.o
+ OBJS-$(CONFIG_VBLE_DECODER)            += vble.o
+-OBJS-$(CONFIG_VC1_DECODER)             += vc1dec.o vc1_block.o vc1_loopfilter.o \
++OBJS-$(CONFIG_VC1_DECODER)             += vc1dec.o jx_wmv_pipe.o jx_wmv_lists.o vc1_block.o vc1_loopfilter.o \
+                                           vc1_mc.o vc1_pred.o vc1.o vc1data.o \
+                                           msmpeg4_vc1_data.o wmv2data.o
+ OBJS-$(CONFIG_VC1_CUVID_DECODER)       += cuviddec.o
+diff --git a/libavcodec/avcodec.c b/libavcodec/avcodec.c
+--- a/libavcodec/avcodec.c
++++ b/libavcodec/avcodec.c
+@@ -38,6 +38,7 @@
+ #include "libavutil/thread.h"
+ #include "avcodec.h"
+ #include "avcodec_internal.h"
++#include "xenon_av.h"
+ #include "bsf.h"
+ #include "codec_desc.h"
+ #include "codec_internal.h"
+@@ -322,6 +323,9 @@ int attribute_align_arg avcodec_open2(AVCodecContext *avctx, const AVCodec *code
+     if (ret < 0)
+         goto free_and_end;
+ 
++    if ((ret = ff_xenon_open(avctx)) < 0)
++        goto free_and_end;
++
+     if (HAVE_THREADS && !avci->frame_thread_encoder) {
+         /* Frame-threaded decoders call FFCodec.init for their child contexts. */
+         lock_avcodec(codec2);
+@@ -349,6 +353,7 @@ int attribute_align_arg avcodec_open2(AVCodecContext *avctx, const AVCodec *code
+     }
+ 
+     ret=0;
++    ff_xenon_opened(avctx);
+ 
+     if (ff_codec_is_decoder(avctx->codec)) {
+         if (!avctx->bit_rate)
+@@ -402,7 +407,7 @@ void avcodec_flush_buffers(AVCodecContext *avctx)
+         }
+         ff_encode_flush_buffers(avctx);
+     } else
+-        ff_decode_flush_buffers(avctx);
++        ff_decode_flush_buffers(avctx), ff_xenon_flush(avctx);
+ 
+     avci->draining      = 0;
+     avci->draining_done = 0;
+@@ -416,6 +421,7 @@ void avcodec_flush_buffers(AVCodecContext *avctx)
+         ff_thread_flush(avctx);
+     else if (ffcodec(avctx->codec)->flush)
+         ffcodec(avctx->codec)->flush(avctx);
++    ff_xenon_waiting(avctx, 0);
+ }
+ 
+ void avsubtitle_free(AVSubtitle *sub)
+@@ -446,6 +452,7 @@ av_cold void ff_codec_close(AVCodecContext *avctx)
+ 
+     if (avcodec_is_open(avctx)) {
+         AVCodecInternal *avci = avctx->internal;
++        ff_xenon_waiting(avctx, 1);
+ 
+ #if CONFIG_FRAME_THREAD_ENCODER
+         if (avci->frame_thread_encoder && avctx->thread_count > 1) {
+@@ -502,6 +509,7 @@ av_cold void ff_codec_close(AVCodecContext *avctx)
+     } else if (av_codec_is_decoder(avctx->codec))
+         av_freep(&avctx->subtitle_header);
+ 
++    ff_xenon_closed(avctx);
+     avctx->codec = NULL;
+     avctx->active_thread_type = 0;
+ }
+@@ -713,7 +721,12 @@ int attribute_align_arg avcodec_receive_frame_flags(AVCodecContext *avctx,
+         return AVERROR(EINVAL);
+ 
+     if (ff_codec_is_decoder(avctx->codec))
+-        return ff_decode_receive_frame(avctx, frame, flags);
++    {
++        const int ret = ff_decode_receive_frame(avctx, frame, flags);
++        if (ret >= 0) ff_xenon_frame(avctx, frame);
++        else if (ret == AVERROR_EOF) ff_xenon_ended(avctx);
++        return ret;
++    }
+     return ff_encode_receive_frame(avctx, frame);
+ }
+ 
+diff --git a/libavcodec/cabac.c b/libavcodec/cabac.c
+--- a/libavcodec/cabac.c
++++ b/libavcodec/cabac.c
+@@ -28,6 +28,7 @@
+ #include "libavutil/mem_internal.h"
+ 
+ #include "cabac.h"
++#include "libavutil/intreadwrite.h"
+ 
+ DECLARE_ASM_ALIGNED(1, const uint8_t, ff_h264_cabac_tables)[512 + 4*2*64 + 4*64 + 63] = {
+     9,8,7,7,6,6,6,6,5,5,5,5,5,5,5,5,
+@@ -159,29 +160,10 @@ DECLARE_ASM_ALIGNED(1, const uint8_t, ff_h264_cabac_tables)[512 + 4*2*64 + 4*64
+  *
+  * @param buf_size size of buf in bits
+  */
++uint64_t ff_h264_bin_table[512];
++static av_cold void make_bin_table(void) { for (int i = 0; i < 512; i++) { unsigned l = ff_h264_cabac_tables[H264_LPS_RANGE_OFFSET + i], s = i & 127; ff_h264_bin_table[i] = (uint64_t)(l << (__builtin_clz(l) - 23)) << 32 | (uint32_t)l << 24 | ff_h264_cabac_tables[H264_MLPS_STATE_OFFSET + 127 - s] << 16 | ff_h264_cabac_tables[H264_MLPS_STATE_OFFSET + 128 + s] << 8 | (__builtin_clz(l) - 23); } }
+ int ff_init_cabac_decoder(CABACContext *c, const uint8_t *buf, int buf_size){
+-    c->bytestream_start=
+-    c->bytestream= buf;
+-    c->bytestream_end= buf + buf_size;
+-
+-#if CABAC_BITS == 16
+-    c->low =  (*c->bytestream++)<<18;
+-    c->low+=  (*c->bytestream++)<<10;
+-    // Keep our fetches on a 2-byte boundary as this should avoid ever having to
+-    // do unaligned loads if the compiler (or asm) optimises the double byte
+-    // load into a single instruction
+-    if(((uintptr_t)c->bytestream & 1) == 0) {
+-        c->low += (1 << 9);
+-    }
+-    else {
+-        c->low += ((*c->bytestream++) << 2) + 2;
+-    }
+-#else
+-    c->low =  (*c->bytestream++)<<10;
+-    c->low+= ((*c->bytestream++)<<2) + 2;
+-#endif
+-    c->range= 0x1FE;
+-    if ((c->range<<(CABAC_BITS+1)) < c->low)
+-        return AVERROR_INVALIDDATA;
+-    return 0;
++    if (!ff_h264_bin_table[0]) make_bin_table();
++    c->bytestream_start = buf; c->bytestream_end = buf + buf_size; c->val = AV_RB64(buf); c->bytestream = buf + 8; c->bits = 64; c->range = 0x1FE;
++    return c->val >> 55 < 0x1FE ? 0 : AVERROR_INVALIDDATA;
+ }
+diff --git a/libavcodec/cabac.h b/libavcodec/cabac.h
+--- a/libavcodec/cabac.h
++++ b/libavcodec/cabac.h
+@@ -39,8 +39,9 @@ extern const uint8_t ff_h264_cabac_tables[512 + 4*2*64 + 4*64 + 63];
+ #define CABAC_MASK ((1<<CABAC_BITS)-1)
+ 
+ typedef struct CABACContext{
+-    int low;
++    uint64_t val; ///< window, next bits at the top
+     int range;
++    int bits;     ///< valid bits in it
+     const uint8_t *bytestream_start;
+     const uint8_t *bytestream;
+     const uint8_t *bytestream_end;
+diff --git a/libavcodec/cabac_functions.h b/libavcodec/cabac_functions.h
+--- a/libavcodec/cabac_functions.h
++++ b/libavcodec/cabac_functions.h
+@@ -60,162 +60,5 @@ static const uint8_t * const ff_h264_lps_range = ff_h264_cabac_tables + H264_LPS
+ static const uint8_t * const ff_h264_mlps_state = ff_h264_cabac_tables + H264_MLPS_STATE_OFFSET;
+ static const uint8_t * const ff_h264_last_coeff_flag_offset_8x8 = ff_h264_cabac_tables + H264_LAST_COEFF_FLAG_OFFSET_8x8_OFFSET;
+ 
+-#if !defined(get_cabac_bypass) || !defined(get_cabac_terminate)
+-static void refill(CABACContext *c){
+-#if CABAC_BITS == 16
+-        c->low+= (c->bytestream[0]<<9) + (c->bytestream[1]<<1);
+-#else
+-        c->low+= c->bytestream[0]<<1;
+-#endif
+-    c->low -= CABAC_MASK;
+-#if !UNCHECKED_BITSTREAM_READER
+-    if (c->bytestream < c->bytestream_end)
+-#endif
+-        c->bytestream += CABAC_BITS / 8;
+-}
+-#endif
+-
+-#ifndef get_cabac_terminate
+-static inline void renorm_cabac_decoder_once(CABACContext *c){
+-    int shift= (uint32_t)(c->range - 0x100)>>31;
+-    c->range<<= shift;
+-    c->low  <<= shift;
+-    if(!(c->low & CABAC_MASK))
+-        refill(c);
+-}
+-#endif
+-
+-#ifndef get_cabac_inline
+-static void refill2(CABACContext *c){
+-    int i;
+-    unsigned x;
+-#if !HAVE_FAST_CLZ
+-    x= c->low ^ (c->low-1);
+-    i= 7 - ff_h264_norm_shift[x>>(CABAC_BITS-1)];
+-#else
+-    i = ff_ctz(c->low) - CABAC_BITS;
+-#endif
+-
+-    x= -CABAC_MASK;
+-
+-#if CABAC_BITS == 16
+-        x+= (c->bytestream[0]<<9) + (c->bytestream[1]<<1);
+-#else
+-        x+= c->bytestream[0]<<1;
+-#endif
+-
+-    c->low += x<<i;
+-#if !UNCHECKED_BITSTREAM_READER
+-    if (c->bytestream < c->bytestream_end)
+-#endif
+-        c->bytestream += CABAC_BITS/8;
+-}
+-#endif
+-
+-#ifndef get_cabac_inline
+-static av_always_inline int get_cabac_inline(CABACContext *c, uint8_t * const state){
+-    int s = *state;
+-    int RangeLPS= ff_h264_lps_range[2*(c->range&0xC0) + s];
+-    int bit, lps_mask;
+-
+-    c->range -= RangeLPS;
+-    lps_mask= ((c->range<<(CABAC_BITS+1)) - c->low)>>31;
+-
+-    c->low -= (c->range<<(CABAC_BITS+1)) & lps_mask;
+-    c->range += (RangeLPS - c->range) & lps_mask;
+-
+-    s^=lps_mask;
+-    *state= (ff_h264_mlps_state+128)[s];
+-    bit= s&1;
+-
+-    lps_mask= ff_h264_norm_shift[c->range];
+-    c->range<<= lps_mask;
+-    c->low  <<= lps_mask;
+-    if(!(c->low & CABAC_MASK))
+-        refill2(c);
+-    return bit;
+-}
+-#endif
+-
+-av_unused av_noinline static int get_cabac_noinline(CABACContext *c, uint8_t * const state){
+-    return get_cabac_inline(c,state);
+-}
+-
+-av_unused static int get_cabac(CABACContext *c, uint8_t * const state){
+-    return get_cabac_inline(c,state);
+-}
+-
+-#ifndef get_cabac_bypass
+-av_unused static int get_cabac_bypass(CABACContext *c){
+-    int range;
+-    c->low += c->low;
+-
+-    if(!(c->low & CABAC_MASK))
+-        refill(c);
+-
+-    range= c->range<<(CABAC_BITS+1);
+-    if(c->low < range){
+-        return 0;
+-    }else{
+-        c->low -= range;
+-        return 1;
+-    }
+-}
+-#endif
+-
+-#ifndef get_cabac_bypass_sign
+-static av_always_inline int get_cabac_bypass_sign(CABACContext *c, int val){
+-    int range, mask;
+-    c->low += c->low;
+-
+-    if(!(c->low & CABAC_MASK))
+-        refill(c);
+-
+-    range= c->range<<(CABAC_BITS+1);
+-    c->low -= range;
+-    mask= c->low >> 31;
+-    range &= mask;
+-    c->low += range;
+-    return (val^mask)-mask;
+-}
+-#endif
+-
+-/**
+- * @return the number of bytes read or 0 if no end
+- */
+-#ifndef get_cabac_terminate
+-av_unused static int get_cabac_terminate(CABACContext *c){
+-    c->range -= 2;
+-    if(c->low < c->range<<(CABAC_BITS+1)){
+-        renorm_cabac_decoder_once(c);
+-        return 0;
+-    }else{
+-        return c->bytestream - c->bytestream_start;
+-    }
+-}
+-#endif
+-
+-/**
+- * Skip @p n bytes and reset the decoder.
+- * @return the address of the first skipped byte or NULL if there's less than @p n bytes left
+- */
+-#ifndef skip_bytes
+-av_unused static const uint8_t* skip_bytes(CABACContext *c, int n) {
+-    const uint8_t *ptr = c->bytestream;
+-
+-    if (c->low & 0x1)
+-        ptr--;
+-#if CABAC_BITS == 16
+-    if (c->low & 0x1FF)
+-        ptr--;
+-#endif
+-    if ((int) (c->bytestream_end - ptr) < n)
+-        return NULL;
+-    if (ff_init_cabac_decoder(c, ptr + n, c->bytestream_end - ptr - n) < 0)
+-        return NULL;
+-
+-    return ptr;
+-}
+-#endif
+-
++#include "neweng2.h"
+ #endif /* AVCODEC_CABAC_FUNCTIONS_H */
+diff --git a/libavcodec/decode.c b/libavcodec/decode.c
+--- a/libavcodec/decode.c
++++ b/libavcodec/decode.c
+@@ -43,6 +43,7 @@
+ 
+ #include "avcodec.h"
+ #include "avcodec_internal.h"
++#include "xenon_av.h"
+ #include "bytestream.h"
+ #include "bsf.h"
+ #include "codec_desc.h"
+@@ -748,6 +749,7 @@ int attribute_align_arg avcodec_send_packet(AVCodecContext *avctx, const AVPacke
+         ret = av_packet_ref(avci->buffer_pkt, avpkt);
+         if (ret < 0)
+             return ret;
++        ff_xenon_packet(avctx, avpkt);
+     } else
+         dc->draining_started = 1;
+ 
+diff --git a/libavcodec/get_bits.h b/libavcodec/get_bits.h
+--- a/libavcodec/get_bits.h
++++ b/libavcodec/get_bits.h
+@@ -27,6 +27,7 @@
+ #define AVCODEC_GET_BITS_H
+ 
+ #include <stdint.h>
++#include <string.h>
+ 
+ #include "libavutil/common.h"
+ #include "libavutil/intreadwrite.h"
+@@ -199,7 +200,11 @@ static inline unsigned int show_bits(GetBitContext *s, int n);
+ # define UPDATE_CACHE_BE_32(name, gb) UPDATE_CACHE_BE_EXT(name, (gb), 64, 32)
+ 
+ # define UPDATE_CACHE_LE(name, gb) UPDATE_CACHE_LE_EXT(name, (gb), 32, 32)
++#if HAVE_BIGENDIAN && defined __clang__
++# define UPDATE_CACHE_BE(name, gb) name ## _cache = AV_RB32((gb)->buffer + (name ## _index >> 3)) * ff_jx_pow[name ## _index & 7]
++#else
+ # define UPDATE_CACHE_BE(name, gb) UPDATE_CACHE_BE_EXT(name, (gb), 32, 32)
++#endif
+ 
+ #ifdef BITSTREAM_READER_LE
+ 
+@@ -395,10 +400,14 @@ static inline unsigned int get_bits1(GetBitContext *s)
+ #ifdef BITSTREAM_READER_LE
+     result >>= index & 7;
+     result  &= 1;
++#else
++#if HAVE_BIGENDIAN && defined __clang__
++    result = ((unsigned)result * ff_jx_pow[index & 7]) >> 7 & 1;
+ #else
+     result <<= index & 7;
+     result >>= 8 - 1;
+ #endif
++#endif
+ #if !UNCHECKED_BITSTREAM_READER
+     if (s->index < s->size_in_bits_plus8)
+ #endif
+@@ -570,6 +579,66 @@ static inline const uint8_t *align_get_bits(GetBitContext *s)
+  * If the vlc code is invalid and max_depth>1, then the number of bits removed
+  * is undefined.
+  */
++#if HAVE_BIGENDIAN && defined __clang__
++static av_always_inline uint32_t jx_wmv_elem(const VLCElem *e) { uint32_t w; memcpy(&w, e, 4); return w; }
++#define GET_VLC(code, name, gb, table, bits, max_depth)         \
++    do {                                                        \
++        unsigned idx_ = SHOW_UBITS(name, gb, bits);             \
++        uint32_t w_ = jx_wmv_elem(&table[idx_]); code = (int32_t)w_ >> 16; int n_ = (int16_t)w_;                        \
++                                                                \
++        if (max_depth > 1 && n_ < 0) {                          \
++            LAST_SKIP_BITS(name, gb, bits);                     \
++            UPDATE_CACHE(name, gb);                             \
++                                                                \
++            int nb__bits = -n_;                                 \
++                                                                \
++            idx_ = SHOW_UBITS(name, gb, nb__bits) + code;       \
++            w_ = jx_wmv_elem(&table[idx_]); code = (int32_t)w_ >> 16; n_ = (int16_t)w_;                             \
++            if (max_depth > 2 && n_ < 0) {                      \
++                LAST_SKIP_BITS(name, gb, nb__bits);             \
++                UPDATE_CACHE(name, gb);                         \
++                                                                \
++                nb__bits = -n_;                                 \
++                                                                \
++                idx_ = SHOW_UBITS(name, gb, nb__bits) + code;   \
++                w_ = jx_wmv_elem(&table[idx_]); code = (int32_t)w_ >> 16; n_ = (int16_t)w_;                         \
++            }                                                   \
++        }                                                       \
++        SKIP_BITS(name, gb, n_);                                \
++    } while (0)
++
++#define GET_RL_VLC(level, run, name, gb, table, bits,  \
++                   max_depth, need_update)                      \
++    do {                                                        \
++        unsigned idx_ = SHOW_UBITS(name, gb, bits);             \
++        uint32_t w_ = jx_wmv_elem(&table[idx_]); level = (int32_t)w_ >> 16; int n_ = (int8_t)(w_ >> 8);                       \
++                                                                \
++        if (max_depth > 1 && n_ < 0) {                          \
++            SKIP_BITS(name, gb, bits);                          \
++            if (need_update) {                                  \
++                UPDATE_CACHE(name, gb);                         \
++            }                                                   \
++                                                                \
++            int nb__bits = -n_;                                 \
++                                                                \
++            idx_  = SHOW_UBITS(name, gb, nb__bits) + level;     \
++            w_ = jx_wmv_elem(&table[idx_]); level = (int32_t)w_ >> 16; n_ = (int8_t)(w_ >> 8);                           \
++            if (max_depth > 2 && n_ < 0) {                      \
++                LAST_SKIP_BITS(name, gb, nb__bits);             \
++                if (need_update) {                              \
++                    UPDATE_CACHE(name, gb);                     \
++                }                                               \
++                nb__bits = -n_;                                 \
++                                                                \
++                idx_  = SHOW_UBITS(name, gb, nb__bits) + level; \
++                w_ = jx_wmv_elem(&table[idx_]); level = (int32_t)w_ >> 16; n_ = (int8_t)(w_ >> 8);                       \
++            }                                                   \
++        }                                                       \
++        run = w_ & 255;                                  \
++        SKIP_BITS(name, gb, n_);                                \
++    } while (0)
++
++#else
+ #define GET_VLC(code, name, gb, table, bits, max_depth)         \
+     do {                                                        \
+         unsigned idx_ = SHOW_UBITS(name, gb, bits);             \
+@@ -633,6 +702,8 @@ static inline const uint8_t *align_get_bits(GetBitContext *s)
+         SKIP_BITS(name, gb, n_);                                \
+     } while (0)
+ 
++#endif
++
+ /**
+  * Parse a vlc code.
+  * @param bits is the number of bits which will be read at once, must be
+diff --git a/libavcodec/h263dec.c b/libavcodec/h263dec.c
+--- a/libavcodec/h263dec.c
++++ b/libavcodec/h263dec.c
+@@ -48,6 +48,7 @@
+ #include "msmpeg4dec.h"
+ #include "thread.h"
+ #include "wmv2dec.h"
++#include "jx_wmv_time.h"
+ 
+ static const enum AVPixelFormat h263_hwaccel_pixfmt_list_420[] = {
+ #if CONFIG_H263_VAAPI_HWACCEL || CONFIG_MPEG4_VAAPI_HWACCEL
+@@ -275,7 +276,7 @@ static int decode_slice(H263DecContext *const h)
+                     get_bits_count(&h->gb), show_bits(&h->gb, 24));
+ 
+             ff_tlog(NULL, "Decoding MB at %dx%d\n", h->c.mb_x, h->c.mb_y);
+-            ret = h->decode_mb(h);
++            JX_WMV_S(1, ret = h->decode_mb(h));
+ 
+             if (h->c.h263_pred || h->c.h263_aic) {
+                 int mb_xy = h->c.mb_y * h->c.mb_stride + h->c.mb_x;
+@@ -291,7 +292,7 @@ static int decode_slice(H263DecContext *const h)
+             if (ret < 0) {
+                 const int xy = h->c.mb_x + h->c.mb_y * h->c.mb_stride;
+                 if (ret == SLICE_END) {
+-                    ff_mpv_reconstruct_mb(&h->c, h->block);
++                    JX_WMV_S(2, ff_mpv_reconstruct_mb(&h->c, h->block));
+                     if (h->loop_filter)
+                         ff_h263_loop_filter(&h->c);
+ 
+@@ -324,7 +325,7 @@ static int decode_slice(H263DecContext *const h)
+                 return AVERROR_INVALIDDATA;
+             }
+ 
+-            ff_mpv_reconstruct_mb(&h->c, h->block);
++            JX_WMV_S(2, ff_mpv_reconstruct_mb(&h->c, h->block));
+             if (h->loop_filter)
+                 ff_h263_loop_filter(&h->c);
+         }
+diff --git a/libavcodec/h264_cabac.c b/libavcodec/h264_cabac.c
+--- a/libavcodec/h264_cabac.c
++++ b/libavcodec/h264_cabac.c
+@@ -37,6 +37,9 @@
+ #include "h264dec.h"
+ #include "h264data.h"
+ #include "h264_mvpred.h"
++#ifdef JX_REC
++#include "jxcells.h"
++#endif
+ #include "mpegutils.h"
+ 
+ #if ARCH_X86
+@@ -1649,7 +1652,7 @@ decode_cabac_residual_internal(const H264Context *h, H264SliceContext *sl,
+ #define CC &cc
+     CABACContext cc;
+     cc.range     = sl->cabac.range;
+-    cc.low       = sl->cabac.low;
++    cc.val = sl->cabac.val; cc.bits = sl->cabac.bits;
+     cc.bytestream= sl->cabac.bytestream;
+ #if !UNCHECKED_BITSTREAM_READER || ARCH_AARCH64
+     cc.bytestream_end = sl->cabac.bytestream_end;
+@@ -1719,6 +1722,14 @@ decode_cabac_residual_internal(const H264Context *h, H264SliceContext *sl,
+         }
+     }
+ 
++#ifdef JX_REC
++#define JX_ONE(j)  get_cabac_bypass_sign( CC, -1)
++#define JX_MANY(j) get_cabac_bypass_sign( CC, -coeff_abs )
++    const int jx_single = coeff_count == 1 && index[0] == 0 && max_coeff == 16; if (!is_dc) block = sl->jx.cell->v;
++#else
++#define JX_ONE(j)  (get_cabac_bypass_sign( CC, -qmul[j]) + 32) >> 6
++#define JX_MANY(j) ((int)(get_cabac_bypass_sign( CC, -coeff_abs ) * qmul[j] + 32)) >> 6
++#endif
+ #define STORE_BLOCK(type) \
+     do { \
+         uint8_t *ctx = coeff_abs_level1_ctx[node_ctx] + abs_level_m1_ctx_base; \
+@@ -1730,7 +1741,7 @@ decode_cabac_residual_internal(const H264Context *h, H264SliceContext *sl,
+             if( is_dc ) { \
+                 ((type*)block)[j] = get_cabac_bypass_sign( CC, -1); \
+             }else{ \
+-                ((type*)block)[j] = (get_cabac_bypass_sign( CC, -qmul[j]) + 32) >> 6; \
++                ((type*)block)[j] = JX_ONE(j); \
+             } \
+         } else { \
+             unsigned coeff_abs = 2; \
+@@ -1757,19 +1768,27 @@ decode_cabac_residual_internal(const H264Context *h, H264SliceContext *sl,
+             if( is_dc ) { \
+                 ((type*)block)[j] = get_cabac_bypass_sign( CC, -coeff_abs ); \
+             }else{ \
+-                ((type*)block)[j] = ((int)(get_cabac_bypass_sign( CC, -coeff_abs ) * qmul[j] + 32)) >> 6; \
++                ((type*)block)[j] = JX_MANY(j); \
+             } \
+         } \
+     } while ( coeff_count );
+ 
+-    if (h->pixel_shift) {
++#ifdef JX_REC
++#define JX_WIDE 0            /* cells hold 16 bit levels, also with 10 bit samples */
++#else
++#define JX_WIDE h->pixel_shift
++#endif
++    if (JX_WIDE) {
+         STORE_BLOCK(int32_t)
+     } else {
+         STORE_BLOCK(int16_t)
+     }
++#ifdef JX_REC
++    if (!is_dc) { if (max_coeff == 64) jx_done8(sl, n); else jx_done4(sl, n, jx_single); }
++#endif
+ #ifdef CABAC_ON_STACK
+             sl->cabac.range     = cc.range     ;
+-            sl->cabac.low       = cc.low       ;
++            sl->cabac.val = cc.val; sl->cabac.bits = cc.bits;
+             sl->cabac.bytestream= cc.bytestream;
+ #endif
+ 
+@@ -1881,6 +1900,9 @@ static av_always_inline void decode_cabac_luma_residual(const H264Context *h, H2
+         AV_ZERO128(sl->mb_luma_dc[p]+16);
+         AV_ZERO128(sl->mb_luma_dc[p]+24);
+         decode_cabac_residual_dc(h, sl, sl->mb_luma_dc[p], ctx_cat[0][p], LUMA_DC_BLOCK_INDEX+p, scan, 16);
++#ifdef JX_REC
++        if (sl->non_zero_count_cache[scan8[LUMA_DC_BLOCK_INDEX]]) jx_luma_dc(h, sl);
++#endif
+ 
+         if( cbp&15 ) {
+             qmul = h->ps.pps->dequant4_coeff[p][qscale];
+@@ -2041,11 +2063,7 @@ decode_intra_mb:
+         // We assume these blocks are very rare so we do not optimize it.
+         // FIXME The two following lines get the bitstream position in the cabac
+         // decode, I think it should be done by a function in cabac.h (or cabac.c).
+-        ptr= sl->cabac.bytestream;
+-        if(sl->cabac.low&0x1) ptr--;
+-        if(CABAC_BITS==16){
+-            if(sl->cabac.low&0x1FF) ptr--;
+-        }
++        ptr = sl->cabac.bytestream - ((sl->cabac.bits - 9) >> 3); /* the 9 bits under comparison count as read, the rest does not; then to the next byte */
+ 
+         // The pixels are stored in the same order as levels in h->mb array.
+         if ((int) (sl->cabac.bytestream_end - ptr) < mb_size)
+@@ -2079,12 +2097,18 @@ decode_intra_mb:
+                 for( i = 0; i < 16; i+=4 ) {
+                     int pred = pred_intra_mode(h, sl, i);
+                     int mode = decode_cabac_mb_intra4x4_pred_mode(sl, pred);
++#ifdef JX_REC
++                    JX_PRED8(i, mode);
++#endif
+                     fill_rectangle(&sl->intra4x4_pred_mode_cache[scan8[i]], 2, 2, 8, mode, 1);
+                 }
+             } else {
+                 for( i = 0; i < 16; i++ ) {
+                     int pred = pred_intra_mode(h, sl, i);
+-                    sl->intra4x4_pred_mode_cache[scan8[i]] = decode_cabac_mb_intra4x4_pred_mode(sl, pred);
++                    sl->intra4x4_pred_mode_cache[scan8[i]] = pred = decode_cabac_mb_intra4x4_pred_mode(sl, pred);
++#ifdef JX_REC
++                    JX_PRED4(i, pred);
++#endif
+ 
+                     ff_tlog(h->avctx, "i4x4 pred=%d mode=%d\n", pred,
+                             sl->intra4x4_pred_mode_cache[scan8[i]]);
+@@ -2466,9 +2490,14 @@ decode_intra_mb:
+         } else /* yuv420 */ {
+             if( cbp&0x30 ){
+                 int c;
++#ifdef JX_REC
++                for (c = 0; c < 2; c++) decode_cabac_residual_dc(h, sl, sl->jx.cell->v + 4 * c, 3, CHROMA_DC_BLOCK_INDEX + c, jx_dc_scan, 4);
++                jx_chroma_dc(h, sl, !!IS_INTRA(mb_type));
++#else
+                 for (c = 0; c < 2; c++)
+                     decode_cabac_residual_dc(h, sl, sl->mb + ((256 + 16 * 16 * c) << pixel_shift),
+                                              3, CHROMA_DC_BLOCK_INDEX + c, ff_h264_chroma_dc_scan, 4);
++#endif
+             }
+ 
+             if( cbp&0x20 ) {
+diff --git a/libavcodec/h264_cavlc.c b/libavcodec/h264_cavlc.c
+--- a/libavcodec/h264_cavlc.c
++++ b/libavcodec/h264_cavlc.c
+@@ -30,6 +30,12 @@
+ 
+ #include "h264dec.h"
+ #include "h264_mvpred.h"
++#ifdef JX_REC
++#include "jxcells.h"
++#define JX_LEVEL(l, k) (l)
++#else
++#define JX_LEVEL(l, k) (((int)((l) * qmul[k] + 32)) >> 6)
++#endif
+ #include "h264data.h"
+ #include "golomb.h"
+ #include "mpegutils.h"
+@@ -377,6 +383,9 @@ av_cold void ff_h264_decode_init_vlc(void)
+     av_assert1(state.size == 0);
+ 
+     init_cavlc_level_tab();
++#ifndef JX_REC
++    jx_init_vlc_rec(); jx_init_vlc_rec10(); jx_init_vlc_recf();
++#endif
+ }
+ 
+ static inline int get_level_prefix(GetBitContext *gb){
+@@ -543,6 +552,9 @@ static int decode_residual(const H264Context *h, H264SliceContext *sl,
+         }
+     }
+ 
++#ifdef JX_REC
++    sl->jx.single = total_coeff == 1 && !zeros_left && max_coeff == 16;
++#endif
+ #define STORE_BLOCK(type) \
+     scantable += zeros_left + total_coeff - 1; \
+     if(n >= LUMA_DC_BLOCK_INDEX){ \
+@@ -561,7 +573,7 @@ static int decode_residual(const H264Context *h, H264SliceContext *sl,
+             ((type*)block)[*scantable]= level[i]; \
+         } \
+     }else{ \
+-        ((type*)block)[*scantable] = ((int)(level[0] * qmul[*scantable] + 32))>>6; \
++        ((type*)block)[*scantable] = JX_LEVEL(level[0], *scantable); \
+         for(i=1;i<total_coeff && zeros_left > 0;i++) { \
+             if(zeros_left < 7) \
+                 run_before = get_vlc2(gb, run_vlc[zeros_left], RUN_VLC_BITS, 1); \
+@@ -569,15 +581,20 @@ static int decode_residual(const H264Context *h, H264SliceContext *sl,
+                 run_before = get_vlc2(gb, run7_vlc_table, RUN7_VLC_BITS, 2); \
+             zeros_left -= run_before; \
+             scantable -= 1 + run_before; \
+-            ((type*)block)[*scantable]= ((int)(level[i] * qmul[*scantable] + 32))>>6; \
++            ((type*)block)[*scantable]= JX_LEVEL(level[i], *scantable); \
+         } \
+         for(;i<total_coeff;i++) { \
+             scantable--; \
+-            ((type*)block)[*scantable]= ((int)(level[i] * qmul[*scantable] + 32))>>6; \
++            ((type*)block)[*scantable]= JX_LEVEL(level[i], *scantable); \
+         } \
+     }
+ 
+-    if (h->pixel_shift) {
++#ifdef JX_REC
++#define JX_WIDE 0            /* cells hold 16 bit levels, also with 10 bit samples */
++#else
++#define JX_WIDE h->pixel_shift
++#endif
++    if (JX_WIDE) {
+         STORE_BLOCK(int32_t)
+     } else {
+         STORE_BLOCK(int16_t)
+@@ -607,6 +624,14 @@ int decode_luma_residual(const H264Context *h, H264SliceContext *sl,
+         if (decode_residual(h, sl, gb, sl->mb_luma_dc[p], LUMA_DC_BLOCK_INDEX + p, scan, NULL, 16) < 0) {
+             return -1; //FIXME continue if partitioned and other return -1 too
+         }
++#ifdef JX_REC
++        if (sl->non_zero_count_cache[scan8[LUMA_DC_BLOCK_INDEX]]) jx_luma_dc(h, sl);
++#define JX_AT(b) sl->jx.cell->v
++#define JX_DONE(k, one) if (sl->non_zero_count_cache[scan8[k]]) jx_done4(sl, k, one)
++#else
++#define JX_AT(b) (b)
++#define JX_DONE(k, one) (void)0
++#endif
+ 
+         av_assert2((cbp&15) == 0 || (cbp&15) == 15);
+ 
+@@ -614,10 +639,11 @@ int decode_luma_residual(const H264Context *h, H264SliceContext *sl,
+             for(i8x8=0; i8x8<4; i8x8++){
+                 for(i4x4=0; i4x4<4; i4x4++){
+                     const int index= i4x4 + 4*i8x8 + p*16;
+-                    if( decode_residual(h, sl, gb, sl->mb + (16*index << pixel_shift),
++                    if( decode_residual(h, sl, gb, JX_AT(sl->mb + (16*index << pixel_shift)),
+                         index, scan + 1, h->ps.pps->dequant4_coeff[p][qscale], 15) < 0 ){
+                         return -1;
+                     }
++                    JX_DONE(index, 0);
+                 }
+             }
+             return 0xf;
+@@ -632,7 +658,7 @@ int decode_luma_residual(const H264Context *h, H264SliceContext *sl,
+         for(i8x8=0; i8x8<4; i8x8++){
+             if(cbp & (1<<i8x8)){
+                 if(IS_8x8DCT(mb_type)){
+-                    int16_t *buf = &sl->mb[64*i8x8+256*p << pixel_shift];
++                    int16_t *buf = JX_AT(&sl->mb[64*i8x8+256*p << pixel_shift]);
+                     uint8_t *nnz;
+                     for(i4x4=0; i4x4<4; i4x4++){
+                         const int index= i4x4 + 4*i8x8 + p*16;
+@@ -642,14 +668,18 @@ int decode_luma_residual(const H264Context *h, H264SliceContext *sl,
+                     }
+                     nnz = &sl->non_zero_count_cache[scan8[4 * i8x8 + p * 16]];
+                     nnz[0] += nnz[1] + nnz[8] + nnz[9];
++#ifdef JX_REC
++                    if (nnz[0]) jx_done8(sl, 4 * i8x8);
++#endif
+                     new_cbp |= !!nnz[0] << i8x8;
+                 }else{
+                     for(i4x4=0; i4x4<4; i4x4++){
+                         const int index= i4x4 + 4*i8x8 + p*16;
+-                        if( decode_residual(h, sl, gb, sl->mb + (16*index << pixel_shift), index,
++                        if( decode_residual(h, sl, gb, JX_AT(sl->mb + (16*index << pixel_shift)), index,
+                                             scan, h->ps.pps->dequant4_coeff[cqm][qscale], 16) < 0 ){
+                             return -1;
+                         }
++                        JX_DONE(index, sl->jx.single);
+                         new_cbp |= sl->non_zero_count_cache[scan8[index]] << i8x8;
+                     }
+                 }
+@@ -784,6 +814,9 @@ decode_intra_mb:
+                     mode = rem_mode + (rem_mode >= mode);
+                 }
+ 
++#ifdef JX_REC
++                if (di == 4) JX_PRED8(i, mode); else JX_PRED4(i, mode);
++#endif
+                 if(di==4)
+                     fill_rectangle(&sl->intra4x4_pred_mode_cache[ scan8[i] ], 2, 2, 8, mode, 1);
+                 else
+@@ -1110,7 +1143,12 @@ decode_intra_mb:
+         } else {
+             const int num_c8x8 = h->ps.sps->chroma_format_idc;
+ 
++#ifdef JX_REC
++            if (cbp & 0x30) { for (chroma_idx = 0; chroma_idx < 2; chroma_idx++) if (decode_residual(h, sl, gb, sl->jx.cell->v + 4 * chroma_idx, CHROMA_DC_BLOCK_INDEX + chroma_idx, jx_dc_scan, NULL, 4) < 0) return -1; jx_chroma_dc(h, sl, !!IS_INTRA(mb_type)); }
++            if (0) {
++#else
+             if(cbp&0x30){
++#endif
+                 for(chroma_idx=0; chroma_idx<2; chroma_idx++)
+                     if (decode_residual(h, sl, gb, sl->mb + ((256 + 16*16*chroma_idx) << pixel_shift),
+                                         CHROMA_DC_BLOCK_INDEX + chroma_idx,
+@@ -1127,8 +1165,9 @@ decode_intra_mb:
+                     for (i8x8 = 0; i8x8<num_c8x8; i8x8++) {
+                         for (i4x4 = 0; i4x4 < 4; i4x4++) {
+                             const int index = 16 + 16*chroma_idx + 8*i8x8 + i4x4;
+-                            if (decode_residual(h, sl, gb, mb, index, scan + 1, qmul, 15) < 0)
++                            if (decode_residual(h, sl, gb, JX_AT(mb), index, scan + 1, qmul, 15) < 0)
+                                 return -1;
++                            JX_DONE(index, 0);
+                             mb += 16 << pixel_shift;
+                         }
+                     }
+diff --git a/libavcodec/h264_picture.c b/libavcodec/h264_picture.c
+--- a/libavcodec/h264_picture.c
++++ b/libavcodec/h264_picture.c
+@@ -191,6 +191,7 @@ int ff_h264_field_end(H264Context *h, H264SliceContext *sl, int in_setup)
+     AVCodecContext *const avctx = h->avctx;
+     H264Picture *cur = h->cur_pic_ptr;
+     int err = 0;
++    { void jx_end(H264Context *h); jx_end(h); }
+     h->mb_y = 0;
+ 
+     if (in_setup || !(avctx->active_thread_type & FF_THREAD_FRAME)) {
+diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
+--- a/libavcodec/h264_slice.c
++++ b/libavcodec/h264_slice.c
+@@ -305,6 +305,7 @@ static void copy_picture_range(H264Picture **to, H264Picture *const *from, int c
+ 
+ static void color_frame(AVFrame *frame, const int c[4])
+ {
++    return;      /* the planes are no memory */
+     const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(frame->format);
+ 
+     av_assert0(desc->flags & AV_PIX_FMT_FLAG_PLANAR);
+@@ -833,7 +834,7 @@ static enum AVPixelFormat get_pixel_format(H264Context *h, int force_callback)
+             // and vaQueryCodingProfile() defined in libva.
+             *fmt++ = AV_PIX_FMT_VAAPI;
+ #endif
+-            *fmt++ = AV_PIX_FMT_YUV420P10;
++            *fmt++ = AV_PIX_FMT_XENON;
+         }
+         break;
+     case 12:
+@@ -901,10 +902,7 @@ static enum AVPixelFormat get_pixel_format(H264Context *h, int force_callback)
+ #if CONFIG_H264_VAAPI_HWACCEL
+             *fmt++ = AV_PIX_FMT_VAAPI;
+ #endif
+-            if (h->avctx->color_range == AVCOL_RANGE_JPEG)
+-                *fmt++ = AV_PIX_FMT_YUVJ420P;
+-            else
+-                *fmt++ = AV_PIX_FMT_YUV420P;
++            *fmt++ = AV_PIX_FMT_XENON;                 /* this decoder writes records, no samples */
+         }
+         break;
+     default:
+@@ -975,6 +973,8 @@ static int h264_slice_header_init(H264Context *h)
+     ff_set_sar(h->avctx, sps->vui.sar);
+     av_pix_fmt_get_chroma_sub_sample(h->avctx->pix_fmt,
+                                      &h->chroma_x_shift, &h->chroma_y_shift);
++    if (h->avctx->pix_fmt == AV_PIX_FMT_XENON)
++        h->chroma_x_shift = h->chroma_y_shift = 1;            /* the parser asks for them, and a hardware format has none: 4:2:0 */
+ 
+     if (sps->timing_info_present_flag) {
+         int64_t den = sps->time_scale;
+@@ -1394,6 +1394,7 @@ static int h264_select_output_frame(H264Context *h)
+  * slice in a field (or a frame). It decides whether we are decoding a new frame
+  * or a second field in a pair and does the necessary setup.
+  */
++static int jx_setup(H264Context *h);
+ static int h264_field_start(H264Context *h, const H264SliceContext *sl,
+                             const H2645NAL *nal, int first_slice)
+ {
+@@ -1694,7 +1695,7 @@ static int h264_field_start(H264Context *h, const H264SliceContext *sl,
+             return ret;
+     }
+ 
+-    return 0;
++    return jx_setup(h);
+ }
+ 
+ static int h264_slice_header_parse(const H264Context *h, H264SliceContext *sl,
+@@ -2439,8 +2440,23 @@ static int fill_filter_caches(const H264Context *h, H264SliceContext *sl, int mb
+     return 0;
+ }
+ 
++
++int JX_front_only = 1, JX_check = 0; uint64_t JX_state = 0; uint64_t jx_sum(void); uint64_t jx_sum(void) { return JX_state; } void jx_want_sum(int on); void jx_want_sum(int on) { JX_check = on; JX_state = 0; }
++#define jx_add(v) do { H = (H ^ (uint64_t)(v)) * 1099511628211u; H ^= H >> 29; } while (0)
++static av_noinline void jx_check(const H264Context *h, H264SliceContext *sl)   /* everything the pixel stage would get for one macroblock */
++{
++    const int xy = sl->mb_xy, t = h->cur_pic.mb_type[xy]; int i, l, x, y; uint64_t H = 14695981039346656037u; jx_add(h->poc.frame_num); jx_add(h->cur_pic_ptr->poc); jx_add(xy); jx_add(t); if (!IS_SKIP(t)) jx_add(h->cbp_table[xy]); /* CAVLC leaves the old value for skipped ones */ jx_add(h->cur_pic.qscale_table[xy]); jx_add(sl->chroma_qp[0] * 256 + sl->chroma_qp[1]);
++    for (i = 0; i < 48; i++) jx_add(h->non_zero_count[xy][i]);
++    if (IS_INTRA_PCM(t)) { for (i = 0; i < 384; i++) jx_add(sl->intra_pcm_ptr[i]); }
++    else if (IS_INTRA(t)) { jx_add(sl->chroma_pred_mode); if (IS_INTRA4x4(t)) for (i = 0; i < 16; i++) jx_add(sl->intra4x4_pred_mode_cache[scan8[i]]); else jx_add(sl->intra16x16_pred_mode); jx_add(sl->topright_samples_available); jx_add(sl->topleft_samples_available); }
++    else for (l = 0; l < sl->list_count; l++) { if (!USES_LIST(t, l)) continue; /* the arrays of an unused list hold what the last picture left there */ for (i = 0; i < 4; i++) jx_add((uint8_t)h->cur_pic.ref_index[l][4 * xy + i]); for (y = 0; y < 4; y++) for (x = 0; x < 4; x++) { const int16_t *m = h->cur_pic.motion_val[l][h->mb2b_xy[xy] + x + y * h->b_stride]; jx_add((uint16_t)m[0] * 65536u + (uint16_t)m[1]); } }
++    if (!IS_SKIP(t)) { if (h->pixel_shift) { int32_t *b = (int32_t *)sl->mb; for (i = 0; i < 768; i++) if (b[i]) { jx_add(i * 4294967296u + (uint32_t)b[i]); b[i] = 0; } } else { int16_t *b = sl->mb; for (i = 0; i < 768; i++) if (b[i]) { jx_add(i * 4294967296u + (uint16_t)b[i]); b[i] = 0; } }
++        if (IS_INTRA16x16(t)) for (l = 0; l < (CHROMA444(h) ? 3 : 1); l++) for (i = 0; i < 16; i++) jx_add(h->pixel_shift ? (uint32_t)((int32_t *)sl->mb_luma_dc[l])[i] : (uint16_t)sl->mb_luma_dc[l][i]); }
++    __atomic_fetch_add(&JX_state, H, __ATOMIC_RELAXED);
++}
+ static void loop_filter(const H264Context *h, H264SliceContext *sl, int start_x, int end_x)
+ {
++    if (JX_front_only) return;
+     uint8_t *dest_y, *dest_cb, *dest_cr;
+     int linesize, uvlinesize, mb_x, mb_y;
+     const int end_mb_y       = sl->mb_y + FRAME_MBAFF(h);
+@@ -2529,6 +2545,8 @@ static void decode_finish_row(const H264Context *h, H264SliceContext *sl)
+     int height         =  16      << FRAME_MBAFF(h);
+     int deblock_border = (16 + 4) << FRAME_MBAFF(h);
+ 
++    if (JX_front_only) { if (!h->droppable && !h->er.error_occurred) ff_thread_report_progress(&h->cur_pic_ptr->tf, FFMIN(top + height, pic_height) - 1, h->picture_structure == PICT_BOTTOM_FIELD); return; }
++
+     if (sl->deblocking_filter) {
+         if ((top + height) >= pic_height)
+             height += deblock_border;
+@@ -2565,6 +2583,60 @@ static void er_add_slice(H264SliceContext *sl,
+     }
+ }
+ 
++#ifndef JX_PRE
++#define JX_PRE 0
++#endif
++#if JX_PRE && defined(__powerpc__)
++#define TOUCH(p) __asm__ volatile("dcbt 0,%0" :: "r"(p))
++static av_always_inline void jx_prefetch(const H264Context *h, const H264SliceContext *sl)
++{
++    const int xy = sl->mb_x + sl->mb_y * h->mb_stride; int l, y; if (sl->mb_x & 7) { if (JX_PRE & 8 && !(sl->mb_x & 1)) TOUCH(h->non_zero_count[xy + 8]); return; }
++    if (JX_PRE & 4) { TOUCH(sl->cabac.bytestream + 256); TOUCH(sl->cabac.bytestream + 384); }
++    for (l = 0; l < sl->list_count; l++) {
++        const int16_t (*m)[2] = (const int16_t (*)[2])h->cur_pic.motion_val[l] + h->mb2b_xy[xy] + 48;
++        if (JX_PRE & 1) for (y = 0; y < 4; y++) TOUCH(m + y * h->b_stride);
++        if (JX_PRE & 2 && sl->mb_y) TOUCH(m - h->b_stride);
++    }
++    if (JX_PRE & 1) TOUCH(h->cur_pic.mb_type + xy + 32);
++    if (JX_PRE & 2 && sl->slice_type_nos == AV_PICTURE_TYPE_B && sl->ref_list[1][0].parent) { const H264Picture *c = sl->ref_list[1][0].parent; const int16_t (*m)[2] = (const int16_t (*)[2])c->motion_val[0] + h->mb2b_xy[xy] + 48; TOUCH(m); TOUCH(m + 3 * h->b_stride); TOUCH(c->mb_type + xy + 32); TOUCH(c->ref_index[0] + 4 * xy + 64); }
++}
++#else
++#define jx_prefetch(h, sl) (void)0
++#endif
++#include "h264data.h"
++#include "records_ffmpeg.h"
++#include "jxmb.h"
++#define JX_FAST 1
++static av_unused av_noinline void jx_slow(const H264Context *h, H264SliceContext *sl)
++{
++    JxRec *r = &sl->jx; int used = 0, n; H264Fine f; const uint32_t k = h->jx.fine_count; n = jr_mb(h, sl, sl->slice_num - 1, h->jx.mbs + jx_addr(h, sl), r->cell, r->base_number + (r->cell - r->base), &f, k, &used);
++    if (used) { h->jx.fines[k] = f; ((H264Context *)h)->jx.fine_count++; } r->cell += n; if (!IS_SKIP(h->cur_pic.mb_type[sl->mb_xy])) memset(sl->mb, 0, 1536 << h->pixel_shift);      /* the inverse transform would have cleared it; one thread only */
++}
++static av_noinline void jx_row(const H264Context *hc, int row) { JxPic *p = &((H264Context *)hc)->jx; if (!p->failed) { p->head->fines = p->fine_count; jxr_row(p, row); } }
++static av_noinline void jx_conceal(H264Context *h, int to, int slice)     /* macroblocks that never came: copied from the first reference, grey in I pictures */
++{
++    JxPic *p = &h->jx; const H264Slice *s = p->slices + slice; const int w = h->mb_width;
++    for (; p->next < to; ) {
++        const int o = p->next, at = p->mbaff ? ((o >> 1) / w * 2 + (o & 1)) * w + (o >> 1) % w : o; H264Mb *m = p->mbs + at; memset(m, 0, sizeof *m); m->slice = slice; m->qp = 26; if (s->type != 2 && s->refs[0]) { m->kind = JX_INTER; m->flags = JX_SKIP; memset(m->u.ref[1], -1, 4); } else { m->kind = JX_I16x16; m->modes = 2; } if (p->mbaff && (o & 1)) m->flags |= m[-w].flags & JX_FIELD;      /* both macroblocks of a pair alike */
++        if (++p->next % (w << p->mbaff) == 0) jx_row(h, p->next / w - 1); }
++}
++static JxHandle *jx_handle(const H264Picture *p) { return p && p->f && p->f->buf[0] ? (JxHandle *)p->f->data[0] : NULL; }
++static int jx_setup(H264Context *h)     /* end of h264_field_start: in decoding order, one picture at a time */
++{
++    JxHandle *live[JX_LIVE]; int n = 0, i; JxPic *p = &h->jx; if (p->ticket) { jxh_drop(p->ticket); p->ticket = NULL; }
++    if (h->ps.sps->bit_depth_chroma != h->ps.sps->bit_depth_luma || h->ps.sps->chroma_format_idc != 1 || h->ps.sps->transform_bypass || !jxh_fits(h->mb_width, h->mb_height, h->ps.sps->bit_depth_luma, FIELD_PICTURE(h) || FRAME_MBAFF(h))) { p->refused = 1; return AVERROR_PATCHWELCOME; } p->started++;
++    for (i = 0; i < h->short_ref_count && n < JX_LIVE; i++) if ((live[n] = jx_handle(h->short_ref[i]))) n++;
++    for (i = 0; i < 16 && n < JX_LIVE; i++) if ((live[n] = jx_handle(h->long_ref[i]))) n++;
++    for (i = 0; h->delayed_pic[i] && n < JX_LIVE; i++) if ((live[n] = jx_handle(h->delayed_pic[i]))) n++;
++    jx_handle(h->cur_pic_ptr)->poc = h->cur_pic_ptr->poc; p->ticket = jxh_setup(jx_handle(h->cur_pic_ptr), live, n, jx_handle(h->next_output_pic)); return 0;
++}
++static void jx_begin(H264Context *h)
++{
++    JxPic *p = &h->jx; const SPS *sps = h->ps.sps; p->active = 0; if ((sps->bit_depth_luma != 8 && sps->bit_depth_luma != 10) || sps->bit_depth_chroma != sps->bit_depth_luma || sps->transform_bypass || sps->chroma_format_idc != 1 || h->mb_stride != h->mb_width + 1) return;
++    p->width = h->mb_width; p->deep = h->pixel_shift; p->field = FIELD_PICTURE(h); p->mbaff = FRAME_MBAFF(h); p->height = h->mb_height >> p->field; p->total = p->width * p->height; p->poc = h->cur_pic_ptr->poc * 4 + h->picture_structure; p->fine_count = p->failed = 0; p->solo = !(h->avctx->active_thread_type & FF_THREAD_SLICE); p->part = p->next = 0; if (!p->ticket) return; if (jxr_begin(p) < 0) return;
++    p->active = 1; jr_picture(h, p->head); p->head->target = jx_handle(h->cur_pic_ptr)->slot;
++}
++void jx_end(H264Context *h); void jx_end(H264Context *h) { JxPic *p = &h->jx; if (!p->active) return; if (p->next < p->width * p->height) { if (p->head->slices) jx_conceal(h, p->width * p->height, p->head->slices - 1); else p->failed = 1; } p->active = 0; if (h->current_slice > JX_MAX_SLICES) p->failed = 1; p->head->fines = p->fine_count; jxr_end(p); if (!p->failed) p->wrote++; }
+ static int decode_slice(struct AVCodecContext *avctx, void *arg)
+ {
+     H264SliceContext *sl = arg;
+@@ -2580,7 +2652,11 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
+     if (ret < 0)
+         return ret;
+ 
+-    sl->mb_skip_run = -1;
++    sl->mb_skip_run = -1; int rec = !(h->jx.active && sl->slice_num <= JX_MAX_SLICES) ? 0 : h->jx.field || h->jx.mbaff ? 3 : h->jx.deep ? 2 : 1; sl->jx.cell = sl->jx.end = NULL;
++    if (rec) { int l, i; const int first = jx_order(h, sl); jr_slice(h, sl, h->jx.slices + sl->slice_num - 1); h->jx.head->slices = sl->slice_num;
++        for (l = 0; l < sl->list_count; l++) for (i = 0; i < sl->ref_count[l] && i < JX_MAX_REFS; i++) { const JxHandle *a = jx_handle(sl->ref_list[l][i].parent); const int f = h->jx.field, have = a && a->slot >= 0; h->jx.slices[sl->slice_num - 1].ref[l][i] = (have ? a->slot : h->jx.head->target) << f | (f && (have ? sl->ref_list[l][i].reference == PICT_BOTTOM_FIELD : h->picture_structure == PICT_TOP_FIELD)); }
++        if (first < h->jx.next) { rec = 0; h->jx.head->slices = FFMAX(sl->slice_num - 1, 1); } /* damaged or redundant: what is there stays */ else if (first > h->jx.next) jx_conceal((H264Context *)h, first, sl->slice_num - 1);
++         if (!h->jx.slices[sl->slice_num - 1].weights) h->jx.slices[sl->slice_num - 1].luma_shift = h->jx.slices[sl->slice_num - 1].chroma_shift = 0; /* else left over from an earlier slice of this thread */ if (!JX_FAST) memset(sl->mb, 0, sizeof sl->mb); /* pictures without records leave their coefficients there */ if (h->jx.mbaff && sl->pwt.use_weight == 2 && h->jx.field_weights) jr_fields(sl, h->jx.field_weights + sl->slice_num - 1); for (l = 0; l < 2; l++) for (i = 0; i < JX_MAX_REFS; i++) ((H264Context *)h)->jx.ref_poc[(sl->slice_num - 1) & 15][l][i] = l < sl->list_count && i < sl->ref_count[l] && sl->ref_list[l][i].parent ? sl->ref_list[l][i].parent->poc * 2 + (sl->ref_list[l][i].reference == PICT_BOTTOM_FIELD) : 0; }
+ 
+     av_assert0(h->block_offset[15] == (4 * ((scan8[15] - scan8[0]) & 7) << h->pixel_shift) + 4 * sl->linesize * ((scan8[15] - scan8[0]) >> 3));
+ 
+@@ -2612,6 +2688,7 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
+             return ret;
+ 
+         ff_h264_init_cabac_states(h, sl);
++        const int simple = !FRAME_MBAFF(h) && h->picture_structure == PICT_FRAME && !CHROMA444(h);
+ 
+         for (;;) {
+             int ret, eos;
+@@ -2623,34 +2700,39 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
+                 return AVERROR_INVALIDDATA;
+             }
+ 
+-            ret = ff_h264_decode_mb_cabac(h, sl);
++            jx_prefetch(h, sl);
++            if (rec && jx_start(h, sl) < 0) return AVERROR(ENOMEM);
++            ret = JX_FAST && rec ? (rec == 1 ? ff_h264_decode_mb_cabac_rec(h, sl) : rec == 2 ? ff_h264_decode_mb_cabac_rec10(h, sl) : ff_h264_decode_mb_cabac_recf(h, sl)) : simple ? ff_h264_decode_mb_cabac_simple(h, sl) : ff_h264_decode_mb_cabac(h, sl);
++            if (rec && ret >= 0) { jx_mb(h, sl); ((H264Context *)h)->jx.next = jx_order(h, sl) + 1; if (__builtin_expect(sl->mb_x == h->mb_width - 1, 0) && (!h->jx.mbaff || (sl->mb_y & 1))) jx_row(h, h->jx.field ? sl->mb_y >> 1 : sl->mb_y); }
+ 
+             if (ret >= 0)
+-                ff_h264_hl_decode_mb(h, sl);
++                { if (!JX_front_only) ff_h264_hl_decode_mb(h, sl); else if (JX_check) jx_check(h, sl); }
+ 
+             // FIXME optimal? or let mb_decode decode 16x32 ?
+             if (ret >= 0 && FRAME_MBAFF(h)) {
+                 sl->mb_y++;
+ 
+-                ret = ff_h264_decode_mb_cabac(h, sl);
++                if (rec && jx_start(h, sl) < 0) return AVERROR(ENOMEM);
++                ret = JX_FAST && rec ? ff_h264_decode_mb_cabac_recf(h, sl) : ff_h264_decode_mb_cabac(h, sl);
++                if (rec && ret >= 0) { jx_mb(h, sl); ((H264Context *)h)->jx.next = jx_order(h, sl) + 1; if (__builtin_expect(sl->mb_x == h->mb_width - 1, 0) && (!h->jx.mbaff || (sl->mb_y & 1))) jx_row(h, h->jx.field ? sl->mb_y >> 1 : sl->mb_y); }
+ 
+                 if (ret >= 0)
+-                    ff_h264_hl_decode_mb(h, sl);
++                    { if (!JX_front_only) ff_h264_hl_decode_mb(h, sl); else if (JX_check) jx_check(h, sl); }
+                 sl->mb_y--;
+             }
+             eos = get_cabac_terminate(&sl->cabac);
+ 
+             if ((h->workaround_bugs & FF_BUG_TRUNCATED) &&
+-                sl->cabac.bytestream > sl->cabac.bytestream_end + 2) {
++                sl->cabac.bytestream > sl->cabac.bytestream_end + 10) {
+                 er_add_slice(sl, sl->resync_mb_x, sl->resync_mb_y, sl->mb_x - 1,
+                              sl->mb_y, ER_MB_END);
+                 if (sl->mb_x >= lf_x_start)
+                     loop_filter(h, sl, lf_x_start, sl->mb_x + 1);
+                 goto finish;
+             }
+-            if (sl->cabac.bytestream > sl->cabac.bytestream_end + 2 )
++            if (sl->cabac.bytestream > sl->cabac.bytestream_end + 10 )
+                 av_log(h->avctx, AV_LOG_DEBUG, "bytestream overread %td\n", sl->cabac.bytestream_end - sl->cabac.bytestream);
+-            if (ret < 0 || sl->cabac.bytestream > sl->cabac.bytestream_end + 4) {
++            if (ret < 0 || sl->cabac.bytestream > sl->cabac.bytestream_end + 12) {
+                 av_log(h->avctx, AV_LOG_ERROR,
+                        "error while decoding MB %d %d, bytestream %td\n",
+                        sl->mb_x, sl->mb_y,
+@@ -2694,18 +2776,22 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
+                 return AVERROR_INVALIDDATA;
+             }
+ 
+-            ret = ff_h264_decode_mb_cavlc(h, sl);
++            if (rec && jx_start(h, sl) < 0) return AVERROR(ENOMEM);
++            ret = JX_FAST && rec ? (rec == 1 ? ff_h264_decode_mb_cavlc_rec(h, sl) : rec == 2 ? ff_h264_decode_mb_cavlc_rec10(h, sl) : ff_h264_decode_mb_cavlc_recf(h, sl)) : ff_h264_decode_mb_cavlc(h, sl);
++            if (rec && ret >= 0) { jx_mb(h, sl); ((H264Context *)h)->jx.next = jx_order(h, sl) + 1; if (__builtin_expect(sl->mb_x == h->mb_width - 1, 0) && (!h->jx.mbaff || (sl->mb_y & 1))) jx_row(h, h->jx.field ? sl->mb_y >> 1 : sl->mb_y); }
+ 
+             if (ret >= 0)
+-                ff_h264_hl_decode_mb(h, sl);
++                { if (!JX_front_only) ff_h264_hl_decode_mb(h, sl); else if (JX_check) jx_check(h, sl); }
+ 
+             // FIXME optimal? or let mb_decode decode 16x32 ?
+             if (ret >= 0 && FRAME_MBAFF(h)) {
+                 sl->mb_y++;
+-                ret = ff_h264_decode_mb_cavlc(h, sl);
++                if (rec && jx_start(h, sl) < 0) return AVERROR(ENOMEM);
++                ret = JX_FAST && rec ? ff_h264_decode_mb_cavlc_recf(h, sl) : ff_h264_decode_mb_cavlc(h, sl);
++                if (rec && ret >= 0) { jx_mb(h, sl); ((H264Context *)h)->jx.next = jx_order(h, sl) + 1; if (__builtin_expect(sl->mb_x == h->mb_width - 1, 0) && (!h->jx.mbaff || (sl->mb_y & 1))) jx_row(h, h->jx.field ? sl->mb_y >> 1 : sl->mb_y); }
+ 
+                 if (ret >= 0)
+-                    ff_h264_hl_decode_mb(h, sl);
++                    { if (!JX_front_only) ff_h264_hl_decode_mb(h, sl); else if (JX_check) jx_check(h, sl); }
+                 sl->mb_y--;
+             }
+ 
+@@ -2786,6 +2872,7 @@ int ff_h264_execute_decode_slices(H264Context *h)
+     int i, j;
+ 
+     h->slice_ctx[0].next_slice_idx = INT_MAX;
++    if (context_count > 0 && h->slice_ctx[0].slice_num == 1) jx_begin(h);
+ 
+     if (h->avctx->hwaccel || context_count < 1)
+         return 0;
+diff --git a/libavcodec/h264dec.c b/libavcodec/h264dec.c
+--- a/libavcodec/h264dec.c
++++ b/libavcodec/h264dec.c
+@@ -44,6 +44,7 @@
+ #include "avcodec.h"
+ #include "h264.h"
+ #include "h264dec.h"
++#include "xenon_av.h"
+ #include "h2645_parse.h"
+ #include "h264data.h"
+ #include "h264_ps.h"
+@@ -420,6 +421,7 @@ static av_cold int h264_decode_init(AVCodecContext *avctx)
+ 
+     ff_h264_flush_change(h);
+ 
++    h->enable_er = 0;                                         /* it works on samples, and data[] holds none. Lost macroblocks are repaired in the records */
+     if (h->enable_er < 0 && (avctx->active_thread_type & FF_THREAD_SLICE))
+         h->enable_er = 0;
+ 
+@@ -857,6 +859,7 @@ static int h264_export_enc_params(AVFrame *f, const H264Picture *p)
+     return 0;
+ }
+ 
++static void jx_released(void *opaque, uint8_t *data) { jxh_shown((JxHandle *)data); jxh_unref((JxHandle *)data); ff_xenon_back(); }
+ static int output_frame(H264Context *h, AVFrame *dst, H264Picture *srcp)
+ {
+     int ret;
+@@ -867,6 +870,10 @@ static int output_frame(H264Context *h, AVFrame *dst, H264Picture *srcp)
+ 
+     if (srcp->needs_fg && (ret = av_frame_copy_props(dst, srcp->f)) < 0)
+         return ret;
++    {   /* the frame gets a reference of its own kind: when the receiver drops it, the screen has let the picture go, whatever the picture threads still hold */
++        JxHandle *x = (JxHandle *)dst->data[0]; AVBufferRef *b; jxh_ref(x); x->show = 1; b = av_buffer_create((uint8_t *)x, sizeof *x, jx_released, NULL, 0);
++        if (!b) { jxh_unref(x); av_frame_unref(dst); return AVERROR(ENOMEM); } av_buffer_unref(&dst->buf[0]); dst->buf[0] = b; ff_xenon_out();
++    }
+ 
+     if (srcp->decode_error_flags) {
+         atomic_int *decode_error = srcp->decode_error_flags;
+@@ -934,7 +941,7 @@ static int finalize_frame(H264Context *h, AVFrame *dst, H264Picture *out, int *g
+         )
+             return 0;
+ 
+-        if (!h->avctx->hwaccel &&
++        if (0 &&     /* a missing field cannot be copied here: the planes are no memory */
+             (out->field_poc[0] == INT_MAX ||
+              out->field_poc[1] == INT_MAX)
+            ) {
+@@ -1016,7 +1023,7 @@ static int send_next_delayed_frame(H264Context *h, AVFrame *dst_frame,
+     return buf_index;
+ }
+ 
+-static int h264_decode_frame(AVCodecContext *avctx, AVFrame *pict,
++static int h264_decode_frame2(AVCodecContext *avctx, AVFrame *pict,
+                              int *got_frame, AVPacket *avpkt)
+ {
+     const uint8_t *buf = avpkt->data;
+@@ -1074,6 +1081,7 @@ static int h264_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+         /* Wait for second field. */
+         if (h->next_output_pic) {
+             ret = finalize_frame(h, pict, h->next_output_pic, got_frame);
++            if (!*got_frame) jxh_shown((JxHandle *)h->next_output_pic->f->data[0]);
+             if (ret < 0)
+                 return ret;
+         }
+@@ -1085,6 +1093,13 @@ static int h264_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+ 
+     return buf_size;
+ }
++static int h264_decode_frame(AVCodecContext *avctx, AVFrame *pict, int *got_frame, AVPacket *avpkt)
++{
++    H264Context *h = avctx->priv_data; int ret; h->jx.started = h->jx.wrote = h->jx.refused = 0; ret = h264_decode_frame2(avctx, pict, got_frame, avpkt); if (h->jx.ticket) { h->jx.active = 0; jxh_drop(h->jx.ticket); h->jx.ticket = NULL; }
++    /* decode_nal_units forgets what h264_field_start answers, and the pictures would come out without anything in them */
++    if (h->jx.refused || h->jx.started) { const int bad = jxh_lost(h->jx.refused ? 2 : !h->jx.wrote); if (bad) { if (*got_frame) av_frame_unref(pict); *got_frame = 0; return h->jx.refused ? AVERROR_PATCHWELCOME : AVERROR_EXTERNAL; } }
++    return ret;
++}
+ 
+ #define OFFSET(x) offsetof(H264Context, x)
+ #define VD AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_DECODING_PARAM
+@@ -1146,6 +1161,7 @@ const FFCodec ff_h264_decoder = {
+ #if CONFIG_H264_VULKAN_HWACCEL
+                                HWACCEL_VULKAN(h264),
+ #endif
++                               &(const AVCodecHWConfigInternal) { .public = { .pix_fmt = AV_PIX_FMT_XENON, .methods = AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX | AV_CODEC_HW_CONFIG_METHOD_INTERNAL, .device_type = AV_HWDEVICE_TYPE_XENON } },
+                                NULL
+                            },
+     .caps_internal         = FF_CODEC_CAP_EXPORTS_CROPPING |
+diff --git a/libavcodec/h264dec.h b/libavcodec/h264dec.h
+--- a/libavcodec/h264dec.h
++++ b/libavcodec/h264dec.h
+@@ -44,11 +44,15 @@
+ #include "threadframe.h"
+ #include "videodsp.h"
+ 
++#include "jxrec.h"
++
+ #define H264_MAX_PICTURE_COUNT 36
+ 
+ /* Compiling in interlaced support reduces the speed
+  * of progressive decoding by about 2%. */
++#ifndef JX_SIMPLE
+ #define ALLOW_INTERLACE
++#endif
+ 
+ #define FMO 0
+ 
+@@ -74,10 +78,10 @@
+ #define FIELD_PICTURE(h) 0
+ #undef  IS_INTERLACED
+ #define IS_INTERLACED(mb_type) 0
+-#define LEFT_MBS 1
++#define LEFT_MBS 2   /* the structure must look the same as in the other files */
+ #define LTOP     0
+-#define LBOT     0
+-#define LEFT(i)  0
++#define LBOT     1
++#define LEFT(i)  (i)
+ #endif
+ #define FIELD_OR_MBAFF_PICTURE(h) (FRAME_MBAFF(h) || FIELD_PICTURE(h))
+ 
+@@ -87,7 +91,11 @@
+ 
+ #define CHROMA(h)    ((h)->ps.sps->chroma_format_idc)
+ #define CHROMA422(h) ((h)->ps.sps->chroma_format_idc == 2)
++#ifdef JX_SIMPLE
++#define CHROMA444(h) 0
++#else
+ #define CHROMA444(h) ((h)->ps.sps->chroma_format_idc == 3)
++#endif
+ 
+ #define IS_REF0(a)         ((a) & MB_TYPE_REF0)
+ #define IS_8x8DCT(a)       ((a) & MB_TYPE_8x8DCT)
+@@ -315,6 +323,7 @@ typedef struct H264SliceContext {
+     /**
+      * Cabac
+      */
++    JxRec jx;                    ///< where this slice writes its records
+     CABACContext cabac;
+     uint8_t cabac_state[1024];
+     int cabac_init_idc;
+@@ -336,7 +345,8 @@ typedef struct H264SliceContext {
+  * H264Context
+  */
+ typedef struct H264Context {
+-    const AVClass *class;
++    const AVClass *class;        ///< must stay first
++    JxPic jx;                    ///< the picture whose records are being written
+     AVCodecContext *avctx;
+     VideoDSPContext vdsp;
+     H264DSPContext h264dsp;
+@@ -618,6 +628,17 @@ int ff_h264_decode_mb_cavlc(const H264Context *h, H264SliceContext *sl);
+  * @return 0 if OK, ER_AC_ERROR / ER_DC_ERROR / ER_MV_ERROR on error
+  */
+ int ff_h264_decode_mb_cabac(const H264Context *h, H264SliceContext *sl);
++int ff_h264_decode_mb_cabac_rec(const H264Context *h, H264SliceContext *sl);
++int ff_h264_decode_mb_cavlc_rec(const H264Context *h, H264SliceContext *sl);
++void jx_init_vlc_rec(void);
++int ff_h264_decode_mb_cabac_rec10(const H264Context *h, H264SliceContext *sl);
++int ff_h264_decode_mb_cavlc_rec10(const H264Context *h, H264SliceContext *sl);
++void jx_init_vlc_rec10(void);
++int ff_h264_decode_mb_cabac_recf(const H264Context *h, H264SliceContext *sl);
++int ff_h264_decode_mb_cavlc_recf(const H264Context *h, H264SliceContext *sl);
++void jx_init_vlc_recf(void);
++int ff_h264_decode_mb_cabac_simple(const H264Context *h, H264SliceContext *sl);
++void jx_unused_init(const H264Context *h, H264SliceContext *sl);
+ 
+ void ff_h264_init_cabac_states(const H264Context *h, H264SliceContext *sl);
+ 
+diff --git a/libavcodec/idctdsp.c b/libavcodec/idctdsp.c
+--- a/libavcodec/idctdsp.c
++++ b/libavcodec/idctdsp.c
+@@ -225,6 +225,7 @@ static void ff_jref_idct1_add(uint8_t *dest, ptrdiff_t line_size, int16_t *block
+     dest[0] = av_clip_uint8(dest[0] + ((block[0] + 4)>>3));
+ }
+ 
++#include "jx_choose.h"
+ av_cold void ff_idctdsp_init(IDCTDSPContext *c, AVCodecContext *avctx)
+ {
+     av_unused const unsigned high_bit_depth = avctx->bits_per_raw_sample > 8;
+@@ -293,6 +294,7 @@ av_cold void ff_idctdsp_init(IDCTDSPContext *c, AVCodecContext *avctx)
+     c->put_signed_pixels_clamped = put_signed_pixels_clamped_c;
+     c->add_pixels_clamped        = ff_add_pixels_clamped_c;
+ 
++    jx_choose_idct(c, avctx);
+ #if ARCH_AARCH64
+     ff_idctdsp_init_aarch64(c, avctx, high_bit_depth);
+ #elif ARCH_ARM
+diff --git a/libavcodec/intrax8.c b/libavcodec/intrax8.c
+--- a/libavcodec/intrax8.c
++++ b/libavcodec/intrax8.c
+@@ -30,6 +30,7 @@
+ #include "msmpeg4_vc1_data.h"
+ #include "intrax8huf.h"
+ #include "intrax8.h"
++#include "jx_choose.h"
+ #include "intrax8dsp.h"
+ #include "mpegutils.h"
+ 
+@@ -704,6 +705,7 @@ av_cold int ff_intrax8_common_init(AVCodecContext *avctx,
+ 
+     ff_intrax8dsp_init(&w->dsp);
+     ff_blockdsp_init(&w->bdsp);
++    jx_choose_clear(&w->bdsp, AV_CODEC_ID_WMV2);           /* only WMV2 and WMV3 have such pictures */
+ 
+     ff_thread_once(&init_static_once, x8_vlc_init);
+ 
+diff --git a/libavcodec/mathops.h b/libavcodec/mathops.h
+--- a/libavcodec/mathops.h
++++ b/libavcodec/mathops.h
+@@ -172,6 +172,11 @@ if ((y) < (x)) {\
+     } while (0)
+ #endif
+ 
++extern const uint32_t ff_jx_pow[32];                                        /* 1 << n */
++#if HAVE_BIGENDIAN && defined __clang__
++#define NEG_USR32(a, s) (__builtin_constant_p(s) ? ((uint32_t)(a)) >> (32 - (s)) : (uint32_t)(((uint64_t)(uint32_t)(a) * ff_jx_pow[s]) >> 32))
++#define NEG_SSR32(a, s) (__builtin_constant_p(s) ? ((int32_t)(a)) >> (32 - (s)) : (int32_t)(((int64_t)(int32_t)(a) * ff_jx_pow[s]) >> 32))
++#endif
+ #ifndef NEG_SSR32
+ #   define NEG_SSR32(a,s) ((( int32_t)(a))>>(32-(s)))
+ #endif
+diff --git a/libavcodec/mathtables.c b/libavcodec/mathtables.c
+--- a/libavcodec/mathtables.c
++++ b/libavcodec/mathtables.c
+@@ -23,6 +23,8 @@
+ #include "config.h"
+ #include "mathops.h"
+ 
++const uint32_t ff_jx_pow[32] = { 1U << 0, 1U << 1, 1U << 2, 1U << 3, 1U << 4, 1U << 5, 1U << 6, 1U << 7, 1U << 8, 1U << 9, 1U << 10, 1U << 11, 1U << 12, 1U << 13, 1U << 14, 1U << 15, 1U << 16, 1U << 17, 1U << 18, 1U << 19, 1U << 20, 1U << 21, 1U << 22, 1U << 23, 1U << 24, 1U << 25, 1U << 26, 1U << 27, 1U << 28, 1U << 29, 1U << 30, 1U << 31 };
++
+ #if CONFIG_ME_CMP || CONFIG_MPEGVIDEOENCDSP
+ /* (i - 256) * (i - 256) */
+ const uint32_t ff_square_tab[512] = {
+diff --git a/libavcodec/mpeg12dec.c b/libavcodec/mpeg12dec.c
+--- a/libavcodec/mpeg12dec.c
++++ b/libavcodec/mpeg12dec.c
+@@ -68,13 +68,22 @@ enum Mpeg2ClosedCaptionsFormat {
+     CC_FORMAT_DISH
+ };
+ 
++#if HAVE_BIGENDIAN
++typedef struct JxM2Tiles { alignas(128) uint8_t px[4][512]; uint8_t *y, *cb, *cr; int ys, cs, mask, c422, pad[25]; } JxM2Tiles;
++typedef struct JxM2Mb { const uint8_t *src[2][3]; int luma[2], chroma[2], dirs; uint8_t *y, *cb, *cr; int ys, cs, x, last, intra, interlaced; int16_t (*block)[64]; const uint8_t *kind; const int *index; int c422, split; const uint8_t *src2[2][3]; int luma2[2], chroma2[2]; } JxM2Mb;
++void jxv_m2_mb(JxM2Tiles *t, const JxM2Mb *a); void jxv_m2_flush(JxM2Tiles *t); void jxv_m2_fetch2(const uint8_t *y, const uint8_t *cb, const uint8_t *cr, int ys, int cs, int x, int n, int m);
++#endif
+ typedef struct Mpeg12SliceContext {
+     MPVContext c;
+     GetBitContext gb;
+ 
+     int last_dc[3];                ///< last DC values
+ 
+-    DECLARE_ALIGNED_32(int16_t, block)[12][64];
++    struct JxM2Scan *jx_m2_q;                                          /* shared by all slices of the decoder, NULL: FFmpeg's own reader */
++#if HAVE_BIGENDIAN
++    JxM2Tiles jx_m2_tiles;
++#endif
++    alignas(128) int16_t block[12][64];                 /* whole cache lines */
+ } Mpeg12SliceContext;
+ 
+ typedef struct Mpeg1Context {
+@@ -101,6 +110,13 @@ typedef struct Mpeg1Context {
+     int64_t timecode_frame_start;  /*< GOP timecode frame start number, in non drop frame format */
+ } Mpeg1Context;
+ 
++
++#if HAVE_BIGENDIAN && defined JX_M2_PROF
++extern unsigned long long jx_m2_t[16]; extern int jx_m2_prof;
++#define JX_M2_T(i, ...) do { if (jx_m2_prof) { unsigned long long jx_m2_a = __builtin_ppc_get_timebase(); __VA_ARGS__; jx_m2_t[i] += __builtin_ppc_get_timebase() - jx_m2_a; } else { __VA_ARGS__; } } while (0)
++#else
++#define JX_M2_T(i, ...) do { __VA_ARGS__; } while (0)
++#endif
+ /* as H.263, but only 17 codes */
+ static int mpeg_decode_motion(Mpeg12SliceContext *const s, int fcode, int pred)
+ {
+@@ -222,6 +238,15 @@ end:
+     return 0;
+ }
+ 
++extern int jx_m2_new;
++#include "jx_m2_block.h"
++#if HAVE_BIGENDIAN
++extern int jx_m2_mem;
++#define JX_M2_DIRTY (!(jx_m2_mem & 1024))        /* else every block is clean before a macroblock begins */
++#else
++#define JX_M2_DIRTY 1
++#endif
++
+ static inline int mpeg2_decode_block_non_intra(Mpeg12SliceContext *const s,
+                                                int16_t *block, int n)
+ {
+@@ -231,6 +256,11 @@ static inline int mpeg2_decode_block_non_intra(Mpeg12SliceContext *const s,
+     const int qscale = s->c.qscale;
+     int mismatch;
+ 
++    if (s->jx_m2_q && s->gb.size_in_bits - s->gb.index > JX_M2_ROOM && s->jx_m2_q->ready[s->c.qscale]) {
++        uint32_t seen; const unsigned last = jx_m2_coefficients(&s->gb, block, s->jx_m2_q->e[s->c.qscale][n < 4 ? 2 : 3], &jx_m2_tables[0], -1, 1, 1, &seen, 1);
++        check_scantable_index(s, last); s->c.jx_m2_kind[n] = seen; s->c.block_last_index[n] = last; return 0;
++    }
++    s->c.jx_m2_kind[n] = 0;
+     mismatch = 1;
+ 
+     {
+@@ -332,6 +362,11 @@ static inline int mpeg2_decode_block_intra(Mpeg12SliceContext *const s,
+     s->last_dc[component] = dc;
+     block[0] = dc * (1 << (3 - s->c.intra_dc_precision));
+     ff_tlog(s->c.avctx, "dc=%d\n", block[0]);
++    if (s->jx_m2_q && s->gb.size_in_bits - s->gb.index > JX_M2_ROOM && s->jx_m2_q->ready[s->c.qscale]) {
++        uint32_t seen; const unsigned last = jx_m2_coefficients(&s->gb, block, s->jx_m2_q->e[s->c.qscale][n < 4 ? 0 : 1], &jx_m2_tables[!!s->c.intra_vlc_format], 0, 0, block[0] ^ 1, &seen, 0);
++        check_scantable_index(s, last); s->c.jx_m2_kind[n] = seen; return 0;
++    }
++    s->c.jx_m2_kind[n] = 0;
+     mismatch = block[0] ^ 1;
+     i = 0;
+     if (s->c.intra_vlc_format)
+@@ -474,10 +509,10 @@ static int mpeg_decode_mb(Mpeg12SliceContext *const s, int *mb_skip_run)
+     ff_tlog(s->c.avctx, "mb_type=%x\n", mb_type);
+ //    motion_type = 0; /* avoid warning */
+     if (IS_INTRA(mb_type)) {
+-        s->c.bdsp.clear_blocks(s->block[0]);
++        if (JX_M2_DIRTY) s->c.bdsp.clear_blocks(s->block[0]);
+ 
+         if (!s->c.chroma_y_shift)
+-            s->c.bdsp.clear_blocks(s->block[6]);
++            if (JX_M2_DIRTY) s->c.bdsp.clear_blocks(s->block[6]);
+ 
+         /* compute DCT type */
+         // FIXME: add an interlaced_dct coded var?
+@@ -716,13 +751,13 @@ static int mpeg_decode_mb(Mpeg12SliceContext *const s, int *mb_skip_run)
+         s->c.mb_intra = 0;
+         s->last_dc[0] = s->last_dc[1] = s->last_dc[2] = 128 << s->c.intra_dc_precision;
+         if (HAS_CBP(mb_type)) {
+-            s->c.bdsp.clear_blocks(s->block[0]);
++            if (JX_M2_DIRTY) s->c.bdsp.clear_blocks(s->block[0]);
+ 
+             cbp = get_vlc2(&s->gb, ff_mb_pat_vlc, MB_PAT_VLC_BITS, 1);
+             if (mb_block_count > 6) {
+                 cbp *= 1 << mb_block_count - 6;
+                 cbp |= get_bits(&s->gb, mb_block_count - 6);
+-                s->c.bdsp.clear_blocks(s->block[6]);
++                if (JX_M2_DIRTY) s->c.bdsp.clear_blocks(s->block[6]);
+             }
+             if (cbp <= 0) {
+                 av_log(s->c.avctx, AV_LOG_ERROR,
+@@ -1232,6 +1267,7 @@ static int mpeg_field_start(Mpeg1Context *s1, const uint8_t *buf, int buf_size)
+             return AVERROR_INVALIDDATA;
+     }
+ 
++    if (jx_m2_new && avctx->codec_id == AV_CODEC_ID_MPEG2VIDEO && !avctx->lowres) { if (!s1->slice.jx_m2_q) { jx_m2_init_tables(); if (jx_m2_tables_ok) s1->slice.jx_m2_q = av_mallocz(sizeof(JxM2Scan)); } if (s1->slice.jx_m2_q) jx_m2_picture(s, s1->slice.jx_m2_q); }
+     /* start frame decoding */
+     if (s->first_field || s->picture_structure == PICT_FRAME) {
+         AVFrameSideData *pan_scan;
+@@ -1346,16 +1382,57 @@ static int mpeg_field_start(Mpeg1Context *s1, const uint8_t *buf, int buf_size)
+     return 0;
+ }
+ 
++#if HAVE_BIGENDIAN
++extern int jx_m2_mem; void jxv_m2_fetch(const uint8_t *y, const uint8_t *cb, const uint8_t *cr, int ys, int cs, int x); void jxv_m2_blank(uint8_t *y, uint8_t *cb, uint8_t *cr, int ys, int cs, int x, int width, int chroma_rows);
++#endif
+ #define DECODE_SLICE_ERROR -1
+ #define DECODE_SLICE_OK     0
+ 
++#if HAVE_BIGENDIAN
++static void jx_m2_clean(Mpeg12SliceContext *const s) { s->c.bdsp.clear_blocks(s->block[0]); s->c.bdsp.clear_blocks(s->block[6]); }
++/* one source, as mpeg_motion_internal() finds it. top: first line without the vector, in lines of ys; h: lines. 0: the vector leaves the picture, FFmpeg's own way decides */
++static av_always_inline int jx_m2_source(const MPVContext *const c, const uint8_t **src, int *luma, int *chroma, uint8_t *const *ref, const int *mv, int top, int fields, int h, int select, int ys, int cs)
++{
++    const int mx = mv[0], my = mv[1], x = c->mb_x, sx = x * 16 + (mx >> 1), sy = top + (my >> 1), ux = mx / 2, c422 = !c->chroma_y_shift, uy = c422 ? my : my / 2, o = ((c422 ? top : top >> 1) + (uy >> 1)) * cs + x * 8 + (ux >> 1) + (select ? c->uvlinesize : 0);
++    if ((unsigned)sx >= FFMAX(c->h_edge_pos - (mx & 1) - 15, 0) || (unsigned)sy >= FFMAX((c->v_edge_pos >> fields) - (my & 1) - h + 1, 0)) return 0;
++    src[0] = ref[0] + sy * ys + sx + (select ? c->linesize : 0); src[1] = ref[1] + o; src[2] = ref[2] + o; *luma = (my & 1) * 2 + (mx & 1); *chroma = (uy & 1) * 2 + (ux & 1);
++    if (jx_m2_mem & 2) { if (h == 16 && !c422) jxv_m2_fetch(src[0], src[1], src[2], ys, cs, x); else jxv_m2_fetch2(src[0], src[1], src[2], ys, cs, x, h, c422 ? h : h >> 1); }
++    return 1;
++}
++static av_always_inline int jx_m2_whole(Mpeg12SliceContext *const s)
++{
++    MPVContext *const c = &s->c; JxM2Mb a; const int ys = c->cur_pic.linesize[0], cs = c->cur_pic.linesize[1], x = c->mb_x, y = c->mb_y, frame = c->picture_structure == PICT_FRAME, more = (jx_m2_mem & 6144) == 6144;
++    a.intra = c->mb_intra; a.c422 = !c->chroma_y_shift; a.split = 0; a.dirs = !!(c->mv_dir & MV_DIR_FORWARD) | !!(c->mv_dir & MV_DIR_BACKWARD) << 1; if ((!more && (!frame || a.c422)) || (((uintptr_t)c->cur_pic.data[0] | (uintptr_t)c->cur_pic.data[1] | (uintptr_t)c->cur_pic.data[2] | ys | cs) & 15)) return 0;       /* the vector code wants planes (also of the bottom field) and steps on 16 bytes, which FFmpeg's own buffers do not promise */
++    if (!c->mb_intra) {
++        uint8_t *const *const past = c->last_pic.data, *const *const own = c->cur_pic.ptr->f->data;     /* own: the second field may refer to the first one of the same picture */
++#define JX_M2_SRC(part, i, ref, mv, top, fields, h, sel) if (!jx_m2_source(c, (part) ? a.src2[i] : a.src[i], (part) ? &a.luma2[i] : &a.luma[i], (part) ? &a.chroma2[i] : &a.chroma[i], ref, mv, top, fields, h, sel, ys << (fields), cs << (fields))) return 0
++#define JX_M2_REF(i, sel) (!frame && c->picture_structure != (sel) + 1 && c->pict_type != AV_PICTURE_TYPE_B && !c->first_field ? own : (i) ? c->next_pic.data : past)
++        if (c->mv_type == MV_TYPE_16X16 && frame) {
++            for (int i = 0; i < 2; i++) if (a.dirs >> i & 1) JX_M2_SRC(0, i, i ? c->next_pic.data : past, c->mv[i][0], y * 16, 0, 16, 0);
++        } else if (!more) return 0;
++        else if (c->mv_type == MV_TYPE_FIELD && frame) {
++            a.split = 2; for (int i = 0; i < 2; i++) if (a.dirs >> i & 1) for (int k = 0; k < 2; k++) JX_M2_SRC(k, i, i ? c->next_pic.data : past, c->mv[i][k], y * 8, 1, 8, c->field_select[i][k]);
++        } else if (c->mv_type == MV_TYPE_FIELD) {
++            for (int i = 0; i < 2; i++) if (a.dirs >> i & 1) JX_M2_SRC(0, i, JX_M2_REF(i, c->field_select[i][0]), c->mv[i][0], (y >> 1) * 16, 0, 16, c->field_select[i][0]);
++        } else if (c->mv_type == MV_TYPE_16X8 && !frame) {
++            a.split = 1; for (int i = 0; i < 2; i++) if (a.dirs >> i & 1) for (int k = 0; k < 2; k++) JX_M2_SRC(k, i, JX_M2_REF(i, c->field_select[i][k]), c->mv[i][k], ((y & ~1) + k) * 8, 0, 8, c->field_select[i][k]);
++        } else if (c->mv_type == MV_TYPE_DMV && a.dirs == 1) {              /* dual prime: the average of two sources from the past */
++            a.dirs = 3; if (frame) { a.split = 2; for (int i = 0; i < 2; i++) for (int k = 0; k < 2; k++) JX_M2_SRC(k, i, past, c->mv[0][2 * i + k], y * 8, 1, 8, k ^ i); }
++            else for (int i = 0; i < 2; i++) JX_M2_SRC(0, i, i && !c->first_field ? own : past, c->mv[0][2 * i], (y >> 1) * 16, 0, 16, c->picture_structure != i + 1);
++        } else return 0;
++    }
++    a.y = c->dest[0]; a.cb = c->dest[1]; a.cr = c->dest[2]; a.ys = ys; a.cs = cs; a.x = x; a.last = x + 1 >= c->mb_width; a.interlaced = c->interlaced_dct; a.block = s->block; a.kind = c->jx_m2_kind; a.index = c->block_last_index;
++    jxv_m2_mb(&s->jx_m2_tiles, &a); { const int xy = y * c->mb_stride + x; c->cur_pic.qscale_table[xy] = c->qscale; c->mbskip_table[xy] = c->mb_skipped || !c->cur_pic.reference; c->mb_skipped = 0; } return 1;
++}
++#endif
++
+ /**
+  * Decode a slice.
+  * Mpeg12SliceContext.c.mb_y must be set to the MB row from the startcode.
+  * @return DECODE_SLICE_ERROR if the slice is damaged,
+  *         DECODE_SLICE_OK if this slice is OK
+  */
+-static int mpeg_decode_slice(Mpeg12SliceContext *const s, int mb_y,
++static int mpeg_decode_slice_inner(Mpeg12SliceContext *const s, int mb_y,
+                              const uint8_t **buf, int buf_size)
+ {
+     AVCodecContext *avctx = s->c.avctx;
+@@ -1460,7 +1537,7 @@ static int mpeg_decode_slice(Mpeg12SliceContext *const s, int mb_y,
+     memset(s->c.last_mv, 0, sizeof(s->c.last_mv));
+ 
+     for (int mb_skip_run = 0;;) {
+-        ret = mpeg_decode_mb(s, &mb_skip_run);
++        JX_M2_T(0, ret = mpeg_decode_mb(s, &mb_skip_run));
+         if (ret < 0)
+             return ret;
+ 
+@@ -1503,7 +1580,18 @@ static int mpeg_decode_slice(Mpeg12SliceContext *const s, int mb_y,
+         s->c.dest[1] +=(16 >> lowres) >> s->c.chroma_x_shift;
+         s->c.dest[2] +=(16 >> lowres) >> s->c.chroma_x_shift;
+ 
+-        ff_mpv_reconstruct_mb(&s->c, s->block);
++#if HAVE_BIGENDIAN
++        if ((jx_m2_mem & 4) && !(s->c.mb_x & 7) && !lowres && s->c.chroma_x_shift) jxv_m2_blank(s->c.dest[0], s->c.dest[1], s->c.dest[2], s->c.cur_pic.linesize[0], s->c.cur_pic.linesize[1], s->c.mb_x, s->c.mb_width, 16 >> s->c.chroma_y_shift);
++#endif
++#if HAVE_BIGENDIAN
++        if ((jx_m2_mem & 256) && s->c.jx_m2_fast && s->c.chroma_x_shift && !lowres) { int done; JX_M2_T(1, done = jx_m2_whole(s)); if (!done) { jxv_m2_flush(&s->jx_m2_tiles); ff_mpv_reconstruct_mb(&s->c, s->block); if (jx_m2_mem & 1024) jx_m2_clean(s); } } else
++#endif
++        {
++            JX_M2_T(1, ff_mpv_reconstruct_mb(&s->c, s->block));
++#if HAVE_BIGENDIAN
++            if (jx_m2_mem & 1024) jx_m2_clean(s);     /* 4:4:4: nobody else leaves the blocks clean */
++#endif
++        }
+ 
+         if (++s->c.mb_x >= s->c.mb_width) {
+             const int mb_size = 16 >> s->c.avctx->lowres;
+@@ -1635,6 +1723,17 @@ eos: // end of slice
+     return 0;
+ }
+ 
++static int mpeg_decode_slice(Mpeg12SliceContext *const s, int mb_y, const uint8_t **buf, int buf_size)
++{
++    int ret;
++#if HAVE_BIGENDIAN
++    s->jx_m2_tiles.mask = 0; if (jx_m2_mem & 1024) jx_m2_clean(s); ret = mpeg_decode_slice_inner(s, mb_y, buf, buf_size); jxv_m2_flush(&s->jx_m2_tiles);   /* also after damage */
++#else
++    ret = mpeg_decode_slice_inner(s, mb_y, buf, buf_size);
++#endif
++    return ret;
++}
++
+ static int slice_decode_thread(AVCodecContext *c, void *arg)
+ {
+     Mpeg12SliceContext *const s = *(void **) arg;
+@@ -2201,7 +2300,7 @@ static int mpeg_decode_gop(AVCodecContext *avctx,
+ static void mpeg12_execute_slice_threads(AVCodecContext *avctx,
+                                          Mpeg1Context *const s)
+ {
+-    if (HAVE_THREADS && (avctx->active_thread_type & FF_THREAD_SLICE) &&
++    if (1 /* JX_M2_SLICES */ && (avctx->active_thread_type & FF_THREAD_SLICE) &&
+         !avctx->hwaccel) {
+         MPVContext *const s2 = &s->slice.c;
+         int error_count = 0;
+@@ -2499,15 +2598,16 @@ static int decode_chunks(AVCodecContext *avctx, AVFrame *picture,
+                     return AVERROR_INVALIDDATA;
+                 }
+ 
+-                if (HAVE_THREADS &&
++                if (1 /* JX_M2_SLICES */ &&
+                     (avctx->active_thread_type & FF_THREAD_SLICE) &&
+                     !avctx->hwaccel) {
+                     int threshold = (s2->mb_height * s->slice_count +
+                                      s2->slice_context_count / 2) /
+                                     s2->slice_context_count;
+-                    if (threshold <= mb_y) {
++                    if (threshold <= mb_y && (!s->slice_count || s2->thread_context[s->slice_count - 1]->start_mb_y != mb_y)) {   /* one row, one thread: a slice clears whole cache lines, others of its row may share them */
+                         Mpeg12SliceContext *const thread_context = s2->mpeg12_contexts[s->slice_count];
+ 
++                        thread_context->jx_m2_q = s->slice.jx_m2_q;
+                         thread_context->c.start_mb_y = mb_y;
+                         thread_context->c.end_mb_y   = s2->mb_height;
+                         if (s->slice_count) {
+@@ -2626,7 +2726,7 @@ static av_cold int mpeg_decode_end(AVCodecContext *avctx)
+ {
+     Mpeg1Context *s = avctx->priv_data;
+ 
+-    av_buffer_unref(&s->a53_buf_ref);
++    av_buffer_unref(&s->a53_buf_ref); av_freep(&s->slice.jx_m2_q);
+     return ff_mpv_decode_close(avctx);
+ }
+ 
+diff --git a/libavcodec/mpegpicture.h b/libavcodec/mpegpicture.h
+--- a/libavcodec/mpegpicture.h
++++ b/libavcodec/mpegpicture.h
+@@ -90,6 +90,8 @@ typedef struct MPVPicture {
+     int coded_picture_number;
+ 
+     ThreadProgress progress;
++    struct JxWmvGpuPic *jx_wmv_pic;   ///< its place on the GPU, owned by f->buf[3]
++    int jx_wmv_rows, jx_wmv_lines, jx_wmv_ok, jx_wmv_failed, jx_wmv_height;   ///< jx_wmv_pipe.c: rows whose vectors are there, final lines (INT_MAX: complete)
+ } MPVPicture;
+ 
+ typedef struct MPVWorkPicture {
+diff --git a/libavcodec/mpegvideo.c b/libavcodec/mpegvideo.c
+--- a/libavcodec/mpegvideo.c
++++ b/libavcodec/mpegvideo.c
+@@ -58,10 +58,13 @@ static void gray8(uint8_t *dst, const uint8_t *src, ptrdiff_t linesize, int h)
+ }
+ 
+ /* init common dct for both encoder and decoder */
++#include "jx_choose.h"
+ static av_cold void dsp_init(MpegEncContext *s)
+ {
+     ff_blockdsp_init(&s->bdsp);
+     ff_hpeldsp_init(&s->hdsp, s->avctx->flags);
++    jx_choose_hpel(&s->hdsp, s->codec_id);
++    jx_choose_clear(&s->bdsp, s->codec_id);
+     ff_videodsp_init(&s->vdsp, s->avctx->bits_per_raw_sample);
+ 
+     if (s->avctx->debug & FF_DEBUG_NOMC) {
+@@ -83,6 +86,9 @@ av_cold void ff_mpv_idct_init(MpegEncContext *s)
+     if (s->codec_id == AV_CODEC_ID_MPEG4)
+         s->idsp.mpeg4_studio_profile = s->studio_profile;
+     ff_idctdsp_init(&s->idsp, s->avctx);
++#if HAVE_BIGENDIAN
++    { extern int jx_m2_mem; void jxv_m2_idct_put(uint8_t *d, ptrdiff_t l, int16_t *b); s->jx_m2_fast = (jx_m2_mem & 32) && s->idsp.idct_put == jxv_m2_idct_put; }
++#endif
+ 
+     /* load & permutate scantables
+      * note: only wmv uses different ones
+@@ -190,7 +196,7 @@ static av_cold void free_buffer_pools(BufferPoolContext *pools)
+ 
+ av_cold int ff_mpv_init_context_frame(MpegEncContext *s)
+ {
+-    int nb_slices = (HAVE_THREADS &&
++    int nb_slices = (1 /* JX_M2_SLICES */ &&
+                      s->avctx->active_thread_type & FF_THREAD_SLICE) ?
+                     s->avctx->thread_count : 1;
+     BufferPoolContext *const pools = &s->buffer_pools;
+diff --git a/libavcodec/mpegvideo.h b/libavcodec/mpegvideo.h
+--- a/libavcodec/mpegvideo.h
++++ b/libavcodec/mpegvideo.h
+@@ -69,6 +69,8 @@ typedef struct MpegEncContext {
+ 
+     int y_dc_scale, c_dc_scale;
+     int ac_pred;
++    uint8_t jx_m2_kind[12];       ///< what the inverse transform may leave out, see jx_m2_block.h
++    int jx_m2_fast;
+     int block_last_index[12];  ///< last non zero coefficient in block
+     int h263_aic;              ///< Advanced INTRA Coding (AIC)
+ 
+diff --git a/libavcodec/mpegvideo_dec.c b/libavcodec/mpegvideo_dec.c
+--- a/libavcodec/mpegvideo_dec.c
++++ b/libavcodec/mpegvideo_dec.c
+@@ -896,11 +896,28 @@ unhandled:
+     return s->mb_height - 1;
+ }
+ 
++
++#if HAVE_BIGENDIAN && defined JX_M2_PROF
++extern unsigned long long jx_m2_t[16]; extern int jx_m2_prof;
++#define JX_M2_T(i, ...) do { if (jx_m2_prof) { unsigned long long jx_m2_a = __builtin_ppc_get_timebase(); __VA_ARGS__; jx_m2_t[i] += __builtin_ppc_get_timebase() - jx_m2_a; } else { __VA_ARGS__; } } while (0)
++#else
++#define JX_M2_T(i, ...) do { __VA_ARGS__; } while (0)
++#endif
++#if HAVE_BIGENDIAN
++void jxv_m2_put(uint8_t *d, ptrdiff_t s, int16_t *b, int kind); void jxv_m2_add(uint8_t *d, ptrdiff_t s, int16_t *b, int kind);
++#define JX_M2_PUT(d, l, i) do { if (s->jx_m2_fast) jxv_m2_put(d, l, block[i], s->jx_m2_kind[i]); else s->idsp.idct_put(d, l, block[i]); } while (0)
++#else
++#define JX_M2_PUT(d, l, i) s->idsp.idct_put(d, l, block[i])
++#endif
++#include "jx_wmv_time.h"
+ /* add block[] to dest[] */
+ static inline void add_dct(MpegEncContext *s,
+                            int16_t block[][64], int i, uint8_t *dest, int line_size)
+ {
+     if (s->block_last_index[i] >= 0) {
++#if HAVE_BIGENDIAN
++        if (s->jx_m2_fast) { jxv_m2_add(dest, line_size, block[i], s->jx_m2_kind[i]); return; }
++#endif
+         s->idsp.idct_add(dest, line_size, block[i]);
+     }
+ }
+@@ -986,12 +1003,12 @@ void mpv_reconstruct_mb_internal(MpegEncContext *s, int16_t block[12][64],
+                 op_qpix = s->qdsp.put_no_rnd_qpel_pixels_tab;
+             }
+             if (s->mv_dir & MV_DIR_FORWARD) {
+-                ff_mpv_motion(s, dest_y, dest_cb, dest_cr, 0, s->last_pic.data, op_pix, op_qpix);
++                JX_M2_T(2, JX_WMV_S(3, ff_mpv_motion(s, dest_y, dest_cb, dest_cr, 0, s->last_pic.data, op_pix, op_qpix)));
+                 op_pix  = s->hdsp.avg_pixels_tab;
+                 op_qpix = s->qdsp.avg_qpel_pixels_tab;
+             }
+             if (s->mv_dir & MV_DIR_BACKWARD) {
+-                ff_mpv_motion(s, dest_y, dest_cb, dest_cr, 1, s->next_pic.data, op_pix, op_qpix);
++                JX_M2_T(3, JX_WMV_S(3, ff_mpv_motion(s, dest_y, dest_cb, dest_cr, 1, s->next_pic.data, op_pix, op_qpix)));
+             }
+         }
+ 
+@@ -1079,28 +1096,28 @@ void mpv_reconstruct_mb_internal(MpegEncContext *s, int16_t block[12][64],
+                 }
+             }
+         } else {
+-            s->idsp.idct_put(dest_y,                           dct_linesize, block[0]);
+-            s->idsp.idct_put(dest_y              + block_size, dct_linesize, block[1]);
+-            s->idsp.idct_put(dest_y + dct_offset,              dct_linesize, block[2]);
+-            s->idsp.idct_put(dest_y + dct_offset + block_size, dct_linesize, block[3]);
++            JX_M2_PUT(dest_y,                           dct_linesize, 0);
++            JX_M2_PUT(dest_y              + block_size, dct_linesize, 1);
++            JX_M2_PUT(dest_y + dct_offset,              dct_linesize, 2);
++            JX_M2_PUT(dest_y + dct_offset + block_size, dct_linesize, 3);
+ 
+             if (!CONFIG_GRAY || !(s->avctx->flags & AV_CODEC_FLAG_GRAY)) {
+                 if (s->chroma_y_shift) {
+-                    s->idsp.idct_put(dest_cb, uvlinesize, block[4]);
+-                    s->idsp.idct_put(dest_cr, uvlinesize, block[5]);
++                    JX_M2_PUT(dest_cb, uvlinesize, 4);
++                    JX_M2_PUT(dest_cr, uvlinesize, 5);
+                 } else {
+                     dct_linesize = uvlinesize << s->interlaced_dct;
+                     dct_offset   = s->interlaced_dct ? uvlinesize : uvlinesize*block_size;
+ 
+-                    s->idsp.idct_put(dest_cb,              dct_linesize, block[4]);
+-                    s->idsp.idct_put(dest_cr,              dct_linesize, block[5]);
+-                    s->idsp.idct_put(dest_cb + dct_offset, dct_linesize, block[6]);
+-                    s->idsp.idct_put(dest_cr + dct_offset, dct_linesize, block[7]);
++                    JX_M2_PUT(dest_cb,              dct_linesize, 4);
++                    JX_M2_PUT(dest_cr,              dct_linesize, 5);
++                    JX_M2_PUT(dest_cb + dct_offset, dct_linesize, 6);
++                    JX_M2_PUT(dest_cr + dct_offset, dct_linesize, 7);
+                     if (!s->chroma_x_shift) { //Chroma444
+-                        s->idsp.idct_put(dest_cb + block_size,              dct_linesize, block[8]);
+-                        s->idsp.idct_put(dest_cr + block_size,              dct_linesize, block[9]);
+-                        s->idsp.idct_put(dest_cb + block_size + dct_offset, dct_linesize, block[10]);
+-                        s->idsp.idct_put(dest_cr + block_size + dct_offset, dct_linesize, block[11]);
++                        JX_M2_PUT(dest_cb + block_size,              dct_linesize, 8);
++                        JX_M2_PUT(dest_cr + block_size,              dct_linesize, 9);
++                        JX_M2_PUT(dest_cb + block_size + dct_offset, dct_linesize, 10);
++                        JX_M2_PUT(dest_cr + block_size + dct_offset, dct_linesize, 11);
+                     }
+                 }
+             } //gray
+diff --git a/libavcodec/mpegvideo_motion.c b/libavcodec/mpegvideo_motion.c
+--- a/libavcodec/mpegvideo_motion.c
++++ b/libavcodec/mpegvideo_motion.c
+@@ -493,8 +493,18 @@ static void chroma_4mv_motion(MpegEncContext *s,
+     pix_op[dxy](dest_cr, ptr, s->uvlinesize, 8);
+ }
+ 
++#if HAVE_BIGENDIAN
++extern int jx_m2_mem; void jxv_m2_fetch(const uint8_t *y, const uint8_t *cb, const uint8_t *cr, int ys, int cs, int x);
++#endif
+ static inline void prefetch_motion(MpegEncContext *s, uint8_t *const *pix, int dir)
+ {
++#if HAVE_BIGENDIAN
++    if ((jx_m2_mem & 2) && s->out_format == FMT_MPEG1) {
++        const int x = (s->mv[dir][0][0] >> 1) + 16 * s->mb_x, y = (s->mv[dir][0][1] >> 1) + 16 * s->mb_y;
++        jxv_m2_fetch(pix[0] + x + y * s->linesize, pix[1] + (x >> 1) + (y >> s->chroma_y_shift) * s->uvlinesize, pix[2] + (x >> 1) + (y >> s->chroma_y_shift) * s->uvlinesize, s->linesize, s->uvlinesize, s->mb_x);
++        return;
++    }
++#endif
+     /* fetch pixels for estimated mv 4 macroblocks ahead
+      * optimized for 64byte cache lines */
+     const int shift = s->quarter_sample ? 2 : 1;
+diff --git a/libavcodec/pthread_frame.c b/libavcodec/pthread_frame.c
+--- a/libavcodec/pthread_frame.c
++++ b/libavcodec/pthread_frame.c
+@@ -238,6 +238,11 @@ static void decoded_frames_free(DecodedFrames *df)
+  * not provide an update_thread_context method, or if the codec returns
+  * before calling it.
+  */
++#ifdef JX_POOL
++void jx_th_new(void);
++#else
++#define jx_th_new() (void)0
++#endif
+ static attribute_align_arg void *frame_worker_thread(void *arg)
+ {
+     PerThreadContext *p = arg;
+@@ -254,6 +259,7 @@ static attribute_align_arg void *frame_worker_thread(void *arg)
+             pthread_cond_wait(&p->input_cond, &p->mutex);
+ 
+         if (p->die) break;
++        jx_th_new();
+ 
+         if (!codec->update_thread_context)
+             ff_thread_finish_setup(avctx);
+diff --git a/libavcodec/vc1.h b/libavcodec/vc1.h
+--- a/libavcodec/vc1.h
++++ b/libavcodec/vc1.h
+@@ -175,6 +175,8 @@ enum Imode {
+  */
+ typedef struct VC1Context{
+     MpegEncContext s;
++    struct JxWmvJob *jx;          ///< set: record the macroblocks there, draw nothing
++    struct JxWmvPipe *jx_wmv_pipe;    ///< set: pictures go through the threads of jx_wmv_pipe.c
+     GetBitContext gb;
+     IntraX8Context x8;
+     H264ChromaContext h264chroma;
+diff --git a/libavcodec/vc1_block.c b/libavcodec/vc1_block.c
+--- a/libavcodec/vc1_block.c
++++ b/libavcodec/vc1_block.c
+@@ -37,6 +37,9 @@
+ #include "vc1acdata.h"
+ #include "vc1data.h"
+ 
++#include "jx_wmv_time.h"
++#include "jx_wmv_pipe.h"
++#include "jx_wmv_fast.h"
+ // offset tables for interlaced picture MVDATA decoding
+ static const uint8_t offset_table[2][9] = {
+     {  0,  1,  2,  4,  8, 16, 32,  64, 128 },
+@@ -319,17 +322,17 @@ static inline void vc1_b_mc(VC1Context *v, int dmv_x[2], int dmv_y[2],
+                             int direct, int mode)
+ {
+     if (direct) {
+-        ff_vc1_mc_1mv(v, 0);
+-        ff_vc1_interp_mc(v);
++        JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
++        JX_WMV_S(3, ff_vc1_interp_mc(v));
+         return;
+     }
+     if (mode == BMV_TYPE_INTERPOLATED) {
+-        ff_vc1_mc_1mv(v, 0);
+-        ff_vc1_interp_mc(v);
++        JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
++        JX_WMV_S(3, ff_vc1_interp_mc(v));
+         return;
+     }
+ 
+-    ff_vc1_mc_1mv(v, (mode == BMV_TYPE_BACKWARD));
++    JX_WMV_S(3, ff_vc1_mc_1mv(v, (mode == BMV_TYPE_BACKWARD)));
+ }
+ 
+ /** Get predicted DC value for I-frames only
+@@ -571,6 +574,9 @@ static int vc1_decode_ac_coeff(VC1Context *v, int *last, int *skip,
+     return 0;
+ }
+ 
++#include "jx_wmv_ac.h"
++void ff_jx_tables(void) { jx_wmv_ac_init(); }
++
+ /** Decode intra block in intra frames - should be faster than decode_intra_block
+  * @param v VC1Context
+  * @param block block to decode
+@@ -588,6 +594,7 @@ static int vc1_decode_i_block(VC1Context *v, int16_t block[64], int n,
+     int16_t *ac_val, *ac_val2;
+     int dcdiff, scale;
+ 
++    if (v->jx) block = ff_jx_block(v, n, 1);
+     /* Get DC differential */
+     dcdiff = get_vlc2(gb, ff_msmp4_dc_vlc[v->dc_table_index][n >= 4],
+                       MSMP4_DC_VLC_BITS, 3);
+@@ -634,6 +641,7 @@ static int vc1_decode_i_block(VC1Context *v, int16_t block[64], int n,
+         } else
+             zz_table = v->zz_8x8[1];
+ 
++        if (jx_wmv_ac_room(v)) { int ret; JX_WMV_S(8, ret = jx_wmv_ac_read(v, codingset, block, zz_table, 1, 63, 1, 0)); if (ret < 0) return ret; } else
+         for (int i = 1; !last; ++i) {
+             int ret = vc1_decode_ac_coeff(v, &last, &skip, &value, codingset);
+             if (ret < 0)
+@@ -654,15 +662,16 @@ static int vc1_decode_i_block(VC1Context *v, int16_t block[64], int n,
+                 ac_val += 8;
+             }
+             for (k = 1; k < 8; k++)
+-                block[k << sh] += ac_val[k];
++                block[k * JX_WMV_STEP(sh)] += ac_val[k];
+         }
+         /* save AC coeffs for further prediction */
+         for (k = 1; k < 8; k++) {
+-            ac_val2[k]     = block[k << v->left_blk_sh];
+-            ac_val2[k + 8] = block[k << v->top_blk_sh];
++            ac_val2[k]     = block[k * JX_WMV_STEP(v->left_blk_sh)];
++            ac_val2[k + 8] = block[k * JX_WMV_STEP(v->top_blk_sh)];
+         }
+ 
+         /* scale AC coeffs */
++        if (JX_WMV_ON(64)) jx_wmv_ac_scale(block, scale, v->pquantizer ? 0 : v->pq); else
+         for (k = 1; k < 64; k++)
+             if (block[k]) {
+                 block[k] *= scale;
+@@ -687,9 +696,9 @@ static int vc1_decode_i_block(VC1Context *v, int16_t block[64], int n,
+             }
+             memcpy(ac_val2, ac_val, 8 * 2);
+             for (k = 1; k < 8; k++) {
+-                block[k << sh] = ac_val[k] * scale;
+-                if (!v->pquantizer && block[k << sh])
+-                    block[k << sh] += (block[k << sh] < 0) ? -v->pq : v->pq;
++                block[k * JX_WMV_STEP(sh)] = ac_val[k] * scale;
++                if (!v->pquantizer && block[k * JX_WMV_STEP(sh)])
++                    block[k * JX_WMV_STEP(sh)] += (block[k * JX_WMV_STEP(sh)] < 0) ? -v->pq : v->pq;
+             }
+         }
+     }
+@@ -721,6 +730,7 @@ static int vc1_decode_i_block_adv(VC1Context *v, int16_t block[64], int n,
+     int mb_pos = s->mb_x + s->mb_y * s->mb_stride;
+     int quant = FFABS(mquant);
+ 
++    if (v->jx) block = ff_jx_block(v, n, 1);
+     /* Get DC differential */
+     dcdiff = get_vlc2(gb, ff_msmp4_dc_vlc[v->dc_table_index][n >= 4],
+                       MSMP4_DC_VLC_BITS, 3);
+@@ -794,6 +804,7 @@ static int vc1_decode_i_block_adv(VC1Context *v, int16_t block[64], int n,
+                 zz_table = v->zzi_8x8;
+         }
+ 
++        if (jx_wmv_ac_room(v)) { int ret; JX_WMV_S(8, ret = jx_wmv_ac_read(v, codingset, block, zz_table, 1, 63, 1, 0)); if (ret < 0) return ret; } else
+         for (int i = 1; !last; ++i) {
+             int ret = vc1_decode_ac_coeff(v, &last, &skip, &value, codingset);
+             if (ret < 0)
+@@ -821,19 +832,20 @@ static int vc1_decode_i_block_adv(VC1Context *v, int16_t block[64], int n,
+                 q2 = FFABS(q2) * 2 + ((q2 < 0) ? 0 : v->halfpq) - 1;
+             if (q2 && q1 != q2) {
+                 for (k = 1; k < 8; k++)
+-                    block[k << sh] += (int)(ac_val[k] * (unsigned)q2 * ff_vc1_dqscale[q1 - 1] + 0x20000) >> 18;
++                    block[k * JX_WMV_STEP(sh)] += (int)(ac_val[k] * (unsigned)q2 * ff_vc1_dqscale[q1 - 1] + 0x20000) >> 18;
+             } else {
+                 for (k = 1; k < 8; k++)
+-                    block[k << sh] += ac_val[k];
++                    block[k * JX_WMV_STEP(sh)] += ac_val[k];
+             }
+         }
+         /* save AC coeffs for further prediction */
+         for (k = 1; k < 8; k++) {
+-            ac_val2[k    ] = block[k << v->left_blk_sh];
+-            ac_val2[k + 8] = block[k << v->top_blk_sh];
++            ac_val2[k    ] = block[k * JX_WMV_STEP(v->left_blk_sh)];
++            ac_val2[k + 8] = block[k * JX_WMV_STEP(v->top_blk_sh)];
+         }
+ 
+         /* scale AC coeffs */
++        if (JX_WMV_ON(64)) jx_wmv_ac_scale(block, scale, v->pquantizer ? 0 : quant); else
+         for (k = 1; k < 64; k++)
+             if (block[k]) {
+                 block[k] *= scale;
+@@ -867,9 +879,9 @@ static int vc1_decode_i_block_adv(VC1Context *v, int16_t block[64], int n,
+                     ac_val2[k] = (int)(ac_val2[k] * q2 * (unsigned)ff_vc1_dqscale[q1 - 1] + 0x20000) >> 18;
+             }
+             for (k = 1; k < 8; k++) {
+-                block[k << sh] = ac_val2[k] * scale;
+-                if (!v->pquantizer && block[k << sh])
+-                    block[k << sh] += (block[k << sh] < 0) ? -quant : quant;
++                block[k * JX_WMV_STEP(sh)] = ac_val2[k] * scale;
++                if (!v->pquantizer && block[k * JX_WMV_STEP(sh)])
++                    block[k * JX_WMV_STEP(sh)] += (block[k * JX_WMV_STEP(sh)] < 0) ? -quant : quant;
+             }
+         }
+     }
+@@ -901,6 +913,7 @@ static int vc1_decode_intra_block(VC1Context *v, int16_t block[64], int n,
+     int q1, q2 = 0;
+     int quant = FFABS(mquant);
+ 
++    if (v->jx) block = ff_jx_block(v, n, 1); else
+     s->bdsp.clear_block(block);
+ 
+     /* XXX: Guard against dumb values of mquant */
+@@ -962,6 +975,7 @@ static int vc1_decode_intra_block(VC1Context *v, int16_t block[64], int n,
+         int last = 0, skip, value;
+         int k;
+ 
++        if (jx_wmv_ac_room(v)) { int ret; JX_WMV_S(8, ret = jx_wmv_ac_read(v, codingset, block, v->fcm == PROGRESSIVE ? v->zz_8x8[0] : use_pred && v->fcm == ILACE_FRAME ? v->zz_8x8[dc_pred_dir ? 3 : 2] : v->zzi_8x8, 1, 63, 1, 0)); if (ret < 0) return ret; } else
+         for (int i = 1; !last; ++i) {
+             int ret = vc1_decode_ac_coeff(v, &last, &skip, &value, codingset);
+             if (ret < 0)
+@@ -994,28 +1008,29 @@ static int vc1_decode_intra_block(VC1Context *v, int16_t block[64], int n,
+             if (q2 && q1 != q2) {
+                 if (dc_pred_dir) { // left
+                     for (k = 1; k < 8; k++)
+-                        block[k << v->left_blk_sh] += (int)(ac_val[k] * q2 * (unsigned)ff_vc1_dqscale[q1 - 1] + 0x20000) >> 18;
++                        block[k * JX_WMV_STEP(v->left_blk_sh)] += (int)(ac_val[k] * q2 * (unsigned)ff_vc1_dqscale[q1 - 1] + 0x20000) >> 18;
+                 } else { //top
+                     for (k = 1; k < 8; k++)
+-                        block[k << v->top_blk_sh] += (int)(ac_val[k + 8] * q2 * (unsigned)ff_vc1_dqscale[q1 - 1] + 0x20000) >> 18;
++                        block[k * JX_WMV_STEP(v->top_blk_sh)] += (int)(ac_val[k + 8] * q2 * (unsigned)ff_vc1_dqscale[q1 - 1] + 0x20000) >> 18;
+                 }
+             } else {
+                 if (dc_pred_dir) { // left
+                     for (k = 1; k < 8; k++)
+-                        block[k << v->left_blk_sh] += ac_val[k];
++                        block[k * JX_WMV_STEP(v->left_blk_sh)] += ac_val[k];
+                 } else { // top
+                     for (k = 1; k < 8; k++)
+-                        block[k << v->top_blk_sh] += ac_val[k + 8];
++                        block[k * JX_WMV_STEP(v->top_blk_sh)] += ac_val[k + 8];
+                 }
+             }
+         }
+         /* save AC coeffs for further prediction */
+         for (k = 1; k < 8; k++) {
+-            ac_val2[k    ] = block[k << v->left_blk_sh];
+-            ac_val2[k + 8] = block[k << v->top_blk_sh];
++            ac_val2[k    ] = block[k * JX_WMV_STEP(v->left_blk_sh)];
++            ac_val2[k + 8] = block[k * JX_WMV_STEP(v->top_blk_sh)];
+         }
+ 
+         /* scale AC coeffs */
++        if (JX_WMV_ON(64)) jx_wmv_ac_scale(block, scale, v->pquantizer ? 0 : quant); else
+         for (k = 1; k < 64; k++)
+             if (block[k]) {
+                 block[k] *= scale;
+@@ -1058,15 +1073,15 @@ static int vc1_decode_intra_block(VC1Context *v, int16_t block[64], int n,
+         if (use_pred) {
+             if (dc_pred_dir) { // left
+                 for (k = 1; k < 8; k++) {
+-                    block[k << v->left_blk_sh] = ac_val2[k] * scale;
+-                    if (!v->pquantizer && block[k << v->left_blk_sh])
+-                        block[k << v->left_blk_sh] += (block[k << v->left_blk_sh] < 0) ? -quant : quant;
++                    block[k * JX_WMV_STEP(v->left_blk_sh)] = ac_val2[k] * scale;
++                    if (!v->pquantizer && block[k * JX_WMV_STEP(v->left_blk_sh)])
++                        block[k * JX_WMV_STEP(v->left_blk_sh)] += (block[k * JX_WMV_STEP(v->left_blk_sh)] < 0) ? -quant : quant;
+                 }
+             } else { // top
+                 for (k = 1; k < 8; k++) {
+-                    block[k << v->top_blk_sh] = ac_val2[k + 8] * scale;
+-                    if (!v->pquantizer && block[k << v->top_blk_sh])
+-                        block[k << v->top_blk_sh] += (block[k << v->top_blk_sh] < 0) ? -quant : quant;
++                    block[k * JX_WMV_STEP(v->top_blk_sh)] = ac_val2[k + 8] * scale;
++                    if (!v->pquantizer && block[k * JX_WMV_STEP(v->top_blk_sh)])
++                        block[k * JX_WMV_STEP(v->top_blk_sh)] += (block[k * JX_WMV_STEP(v->top_blk_sh)] < 0) ? -quant : quant;
+                 }
+             }
+         }
+@@ -1091,6 +1106,9 @@ static int vc1_decode_p_block(VC1Context *v, int16_t block[64], int n,
+     int pat = 0;
+     int quant = FFABS(mquant);
+ 
++    int jxdc = 0;
++
++    if (v->jx) block = ff_jx_block(v, n, 0); else
+     s->bdsp.clear_block(block);
+ 
+     if (ttmb == -1) {
+@@ -1126,6 +1144,7 @@ static int vc1_decode_p_block(VC1Context *v, int16_t block[64], int n,
+         pat  = 0xF;
+         i    = 0;
+         last = 0;
++        if (!last && jx_wmv_ac_room(v)) { JX_WMV_S(8, i = jx_wmv_ac_read(v, v->codingset2, block, !v->fcm ? v->zz_8x8[0] : v->zzi_8x8, 0, 63, scale, v->pquantizer ? 0 : quant)); if (i < 0) return i; } else
+         while (!last) {
+             int ret = vc1_decode_ac_coeff(v, &last, &skip, &value, v->codingset2);
+             if (ret < 0)
+@@ -1141,21 +1160,28 @@ static int vc1_decode_p_block(VC1Context *v, int16_t block[64], int n,
+             if (!v->pquantizer)
+                 block[idx] += (block[idx] < 0) ? -quant : quant;
+         }
++        if (v->jx) jxdc = i == 1 ? 15 : 0; else
+         if (!skip_block) {
+             if (i == 1)
+-                v->vc1dsp.vc1_inv_trans_8x8_dc(dst, linesize, block);
++                JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8_dc(dst, linesize, block));
+             else {
+-                v->vc1dsp.vc1_inv_trans_8x8(block);
+-                s->idsp.add_pixels_clamped(block, dst, linesize);
++#if JX_WMV_VMX
++                if (v->vc1dsp.vc1_inv_trans_8x8 == jxv_wmv_t88) JX_WMV_S(2, jxv_wmv_add[0](dst, linesize, block)); else
++#endif
++                {
++                JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(block));
++                JX_WMV_S(6, s->idsp.add_pixels_clamped(block, dst, linesize));
++                }
+             }
+         }
+         break;
+     case TT_4X4:
+         pat = ~subblkpat & 0xF;
+         for (j = 0; j < 4; j++) {
+-            last = subblkpat & (1 << (3 - j));
++            last = subblkpat & (8 >> j);
+             i    = 0;
+             off  = (j & 1) * 4 + (j & 2) * 16;
++            if (!last && jx_wmv_ac_room(v)) { JX_WMV_S(8, i = jx_wmv_ac_read(v, v->codingset2, block + off, !v->fcm ? ff_vc1_simple_progressive_4x4_zz : ff_vc1_adv_interlaced_4x4_zz, 0, 15, scale, v->pquantizer ? 0 : quant)); if (i < 0) return i; } else
+             while (!last) {
+                 int ret = vc1_decode_ac_coeff(v, &last, &skip, &value, v->codingset2);
+                 if (ret < 0)
+@@ -1171,20 +1197,22 @@ static int vc1_decode_p_block(VC1Context *v, int16_t block[64], int n,
+                 if (!v->pquantizer)
+                     block[idx + off] += (block[idx + off] < 0) ? -quant : quant;
+             }
+-            if (!(subblkpat & (1 << (3 - j))) && !skip_block) {
++            if (v->jx) { if (i == 1) jxdc |= 8 >> j; } else
++            if (!(subblkpat & (8 >> j)) && !skip_block) {
+                 if (i == 1)
+-                    v->vc1dsp.vc1_inv_trans_4x4_dc(dst + (j & 1) * 4 + (j & 2) * 2 * linesize, linesize, block + off);
++                    JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_4x4_dc(dst + (j & 1) * 4 + (j & 2) * 2 * linesize, linesize, block + off));
+                 else
+-                    v->vc1dsp.vc1_inv_trans_4x4(dst + (j & 1) * 4 + (j & 2) *  2 * linesize, linesize, block + off);
++                    JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_4x4(dst + (j & 1) * 4 + (j & 2) *  2 * linesize, linesize, block + off));
+             }
+         }
+         break;
+     case TT_8X4:
+         pat = ~((subblkpat & 2) * 6 + (subblkpat & 1) * 3) & 0xF;
+         for (j = 0; j < 2; j++) {
+-            last = subblkpat & (1 << (1 - j));
++            last = subblkpat & (2 >> j);
+             i    = 0;
+             off  = j * 32;
++            if (!last && jx_wmv_ac_room(v)) { JX_WMV_S(8, i = jx_wmv_ac_read(v, v->codingset2, block + off, !v->fcm ? v->zz_8x4 : ff_vc1_adv_interlaced_8x4_zz, 0, 31, scale, v->pquantizer ? 0 : quant)); if (i < 0) return i; } else
+             while (!last) {
+                 int ret = vc1_decode_ac_coeff(v, &last, &skip, &value, v->codingset2);
+                 if (ret < 0)
+@@ -1200,20 +1228,22 @@ static int vc1_decode_p_block(VC1Context *v, int16_t block[64], int n,
+                 if (!v->pquantizer)
+                     block[idx] += (block[idx] < 0) ? -quant : quant;
+             }
+-            if (!(subblkpat & (1 << (1 - j))) && !skip_block) {
++            if (v->jx) { if (i == 1) jxdc |= j ? 1 : 8; } else
++            if (!(subblkpat & (2 >> j)) && !skip_block) {
+                 if (i == 1)
+-                    v->vc1dsp.vc1_inv_trans_8x4_dc(dst + j * 4 * linesize, linesize, block + off);
++                    JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x4_dc(dst + j * 4 * linesize, linesize, block + off));
+                 else
+-                    v->vc1dsp.vc1_inv_trans_8x4(dst + j * 4 * linesize, linesize, block + off);
++                    JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x4(dst + j * 4 * linesize, linesize, block + off));
+             }
+         }
+         break;
+     case TT_4X8:
+         pat = ~(subblkpat * 5) & 0xF;
+         for (j = 0; j < 2; j++) {
+-            last = subblkpat & (1 << (1 - j));
++            last = subblkpat & (2 >> j);
+             i    = 0;
+             off  = j * 4;
++            if (!last && jx_wmv_ac_room(v)) { JX_WMV_S(8, i = jx_wmv_ac_read(v, v->codingset2, block + off, !v->fcm ? v->zz_4x8 : ff_vc1_adv_interlaced_4x8_zz, 0, 31, scale, v->pquantizer ? 0 : quant)); if (i < 0) return i; } else
+             while (!last) {
+                 int ret = vc1_decode_ac_coeff(v, &last, &skip, &value, v->codingset2);
+                 if (ret < 0)
+@@ -1229,17 +1259,19 @@ static int vc1_decode_p_block(VC1Context *v, int16_t block[64], int n,
+                 if (!v->pquantizer)
+                     block[idx] += (block[idx] < 0) ? -quant : quant;
+             }
+-            if (!(subblkpat & (1 << (1 - j))) && !skip_block) {
++            if (v->jx) { if (i == 1) jxdc |= j ? 1 : 8; } else
++            if (!(subblkpat & (2 >> j)) && !skip_block) {
+                 if (i == 1)
+-                    v->vc1dsp.vc1_inv_trans_4x8_dc(dst + j * 4, linesize, block + off);
++                    JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_4x8_dc(dst + j * 4, linesize, block + off));
+                 else
+-                    v->vc1dsp.vc1_inv_trans_4x8(dst + j*4, linesize, block + off);
++                    JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_4x8(dst + j*4, linesize, block + off));
+             }
+         }
+         break;
+     }
++    if (v->jx) ff_jx_coded(v, n, ttblk == TT_8X8 ? 0 : ttblk == TT_8X4 ? 1 : ttblk == TT_4X8 ? 2 : 3, pat, jxdc);
+     if (ttmb_out)
+-        *ttmb_out |= ttblk << (n * 4);
++        *ttmb_out |= ttblk * ff_jx_pow[n * 4];
+     return pat;
+ }
+ 
+@@ -1289,7 +1321,7 @@ static int vc1_decode_p_mb(VC1Context *v)
+                 s->cur_pic.motion_val[1][s->block_index[0]][1] = 0;
+             }
+             s->cur_pic.mb_type[mb_pos] = s->mb_intra ? MB_TYPE_INTRA : MB_TYPE_16x16;
+-            ff_vc1_pred_mv(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, v->mb_type, 0, 0);
++            JX_WMV_S(9, ff_vc1_pred_mv(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, v->mb_type, 0, 0));
+ 
+             /* FIXME Set DC val for inter block ? */
+             if (s->mb_intra && !mb_has_coeffs) {
+@@ -1310,12 +1342,12 @@ static int vc1_decode_p_mb(VC1Context *v)
+             if (!v->ttmbf && !s->mb_intra && mb_has_coeffs)
+                 ttmb = get_vlc2(gb, ff_vc1_ttmb_vlc[v->tt_index],
+                                 VC1_TTMB_VLC_BITS, 2);
+-            if (!s->mb_intra) ff_vc1_mc_1mv(v, 0);
++            if (!s->mb_intra) JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
+             dst_idx = 0;
+             for (i = 0; i < 6; i++) {
+                 s->dc_val[s->block_index[i]] = 0;
+                 dst_idx += i >> 2;
+-                val = ((cbp >> (5 - i)) & 1);
++                val = !!(cbp & ff_jx_pow[5 - i]);
+                 off = (i & 4) ? 0 : ((i & 1) * 8 + (i & 2) * 4 * s->linesize);
+                 v->mb_type[s->block_index[i]] = s->mb_intra;
+                 if (s->mb_intra) {
+@@ -1332,19 +1364,19 @@ static int vc1_decode_p_mb(VC1Context *v)
+                         return ret;
+                     if (CONFIG_GRAY && (i > 3) && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
+                         continue;
+-                    v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[i]]);
+-                    if (v->rangeredfrm)
++                    if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[i]]));
++                    if (v->rangeredfrm && !v->jx)
+                         for (j = 0; j < 64; j++)
+                             v->block[v->cur_blk_idx][block_map[i]][j] *= 2;
+-                    block_cbp   |= 0xF << (i << 2);
+-                    block_intra |= 1 << i;
++                    block_cbp   |= 0xF * ff_jx_pow[i << 2];
++                    block_intra |= ff_jx_pow[i];
+                 } else if (val) {
+                     pat = vc1_decode_p_block(v, v->block[v->cur_blk_idx][block_map[i]], i, mquant, ttmb, first_block,
+                                              s->dest[dst_idx] + off, (i & 4) ? s->uvlinesize : s->linesize,
+                                              CONFIG_GRAY && (i & 4) && (s->avctx->flags & AV_CODEC_FLAG_GRAY), &block_tt);
+                     if (pat < 0)
+                         return pat;
+-                    block_cbp |= pat << (i << 2);
++                    block_cbp |= pat * ff_jx_pow[i << 2];
+                     if (!v->ttmbf && ttmb < 8)
+                         ttmb = -1;
+                     first_block = 0;
+@@ -1358,8 +1390,8 @@ static int vc1_decode_p_mb(VC1Context *v)
+             }
+             s->cur_pic.mb_type[mb_pos]      = MB_TYPE_SKIP;
+             s->cur_pic.qscale_table[mb_pos] = 0;
+-            ff_vc1_pred_mv(v, 0, 0, 0, 1, v->range_x, v->range_y, v->mb_type, 0, 0);
+-            ff_vc1_mc_1mv(v, 0);
++            JX_WMV_S(9, ff_vc1_pred_mv(v, 0, 0, 0, 1, v->range_x, v->range_y, v->mb_type, 0, 0));
++            JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
+         }
+     } else { // 4MV mode
+         if (!skipped /* unskipped MB */) {
+@@ -1368,7 +1400,7 @@ static int vc1_decode_p_mb(VC1Context *v)
+             /* Get CBPCY */
+             cbp = get_vlc2(gb, v->cbpcy_vlc, VC1_CBPCY_P_VLC_BITS, 2);
+             for (i = 0; i < 6; i++) {
+-                val = ((cbp >> (5 - i)) & 1);
++                val = !!(cbp & ff_jx_pow[5 - i]);
+                 s->dc_val[s->block_index[i]] = 0;
+                 s->mb_intra                     = 0;
+                 if (i < 4) {
+@@ -1378,9 +1410,9 @@ static int vc1_decode_p_mb(VC1Context *v)
+                     if (val) {
+                         GET_MVDATA(dmv_x, dmv_y);
+                     }
+-                    ff_vc1_pred_mv(v, i, dmv_x, dmv_y, 0, v->range_x, v->range_y, v->mb_type, 0, 0);
++                    JX_WMV_S(9, ff_vc1_pred_mv(v, i, dmv_x, dmv_y, 0, v->range_x, v->range_y, v->mb_type, 0, 0));
+                     if (!s->mb_intra)
+-                        ff_vc1_mc_4mv_luma(v, i, 0, 0);
++                        JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, i, 0, 0));
+                     intra_count += s->mb_intra;
+                     is_intra[i]  = s->mb_intra;
+                     is_coded[i]  = mb_has_coeffs;
+@@ -1390,7 +1422,7 @@ static int vc1_decode_p_mb(VC1Context *v)
+                     is_coded[i] = val;
+                 }
+                 if (i == 4)
+-                    ff_vc1_mc_4mv_chroma(v, 0);
++                    JX_WMV_S(3, ff_vc1_mc_4mv_chroma(v, 0));
+                 v->mb_type[s->block_index[i]] = is_intra[i];
+                 if (!coded_inter)
+                     coded_inter = !is_intra[i] & is_coded[i];
+@@ -1437,12 +1469,12 @@ static int vc1_decode_p_mb(VC1Context *v)
+                         return ret;
+                     if (CONFIG_GRAY && (i > 3) && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
+                         continue;
+-                    v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[i]]);
+-                    if (v->rangeredfrm)
++                    if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[i]]));
++                    if (v->rangeredfrm && !v->jx)
+                         for (j = 0; j < 64; j++)
+                             v->block[v->cur_blk_idx][block_map[i]][j] *= 2;
+-                    block_cbp   |= 0xF << (i << 2);
+-                    block_intra |= 1 << i;
++                    block_cbp   |= 0xF * ff_jx_pow[i << 2];
++                    block_intra |= ff_jx_pow[i];
+                 } else if (is_coded[i]) {
+                     pat = vc1_decode_p_block(v, v->block[v->cur_blk_idx][block_map[i]], i, mquant, ttmb,
+                                              first_block, s->dest[dst_idx] + off,
+@@ -1451,7 +1483,7 @@ static int vc1_decode_p_mb(VC1Context *v)
+                                              &block_tt);
+                     if (pat < 0)
+                         return pat;
+-                    block_cbp |= pat << (i << 2);
++                    block_cbp |= pat * ff_jx_pow[i << 2];
+                     if (!v->ttmbf && ttmb < 8)
+                         ttmb = -1;
+                     first_block = 0;
+@@ -1465,17 +1497,17 @@ static int vc1_decode_p_mb(VC1Context *v)
+                 s->dc_val[s->block_index[i]]  = 0;
+             }
+             for (i = 0; i < 4; i++) {
+-                ff_vc1_pred_mv(v, i, 0, 0, 0, v->range_x, v->range_y, v->mb_type, 0, 0);
+-                ff_vc1_mc_4mv_luma(v, i, 0, 0);
++                JX_WMV_S(9, ff_vc1_pred_mv(v, i, 0, 0, 0, v->range_x, v->range_y, v->mb_type, 0, 0));
++                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, i, 0, 0));
+             }
+-            ff_vc1_mc_4mv_chroma(v, 0);
++            JX_WMV_S(3, ff_vc1_mc_4mv_chroma(v, 0));
+             s->cur_pic.qscale_table[mb_pos] = 0;
+         }
+     }
+ end:
+     if (v->overlap && v->pq >= 9)
+-        ff_vc1_p_overlap_filter(v);
+-    vc1_put_blocks_clamped(v, 1);
++        JX_WMV_S(4, ff_vc1_p_overlap_filter(v));
++    if (!v->jx) JX_WMV_S(6, vc1_put_blocks_clamped(v, 1));
+ 
+     v->cbp[s->mb_x]      = block_cbp;
+     v->ttblk[s->mb_x]    = block_tt;
+@@ -1571,7 +1603,7 @@ static int vc1_decode_p_mb_intfr(VC1Context *v)
+                 v->mb_type[s->block_index[i]] = 1;
+                 s->dc_val[s->block_index[i]]  = 0;
+                 dst_idx += i >> 2;
+-                val = ((cbp >> (5 - i)) & 1);
++                val = !!(cbp & ff_jx_pow[5 - i]);
+                 if (i == 2 || i == 3 || !s->first_slice_line)
+                     v->a_avail = v->mb_type[s->block_index[i] - s->block_wrap[i]];
+                 if (i == 1 || i == 3 || s->mb_x)
+@@ -1583,8 +1615,8 @@ static int vc1_decode_p_mb_intfr(VC1Context *v)
+                     return ret;
+                 if (CONFIG_GRAY && (i > 3) && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
+                     continue;
+-                v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[i]]);
+-                block_cbp |= 0xf << (i << 2);
++                if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[i]]));
++                block_cbp |= 0xf * ff_jx_pow[i << 2];
+             }
+ 
+         } else { // inter MB
+@@ -1611,35 +1643,35 @@ static int vc1_decode_p_mb_intfr(VC1Context *v)
+                     dmv_x = dmv_y = 0;
+                     if (mvbp & (8 >> i))
+                         get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
+-                    ff_vc1_pred_mv_intfr(v, i, dmv_x, dmv_y, 0, v->range_x, v->range_y, 0);
+-                    ff_vc1_mc_4mv_luma(v, i, 0, 0);
++                    JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, i, dmv_x, dmv_y, 0, v->range_x, v->range_y, 0));
++                    JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, i, 0, 0));
+                 }
+-                ff_vc1_mc_4mv_chroma4(v, 0, 0, 0);
++                JX_WMV_S(3, ff_vc1_mc_4mv_chroma4(v, 0, 0, 0));
+             } else if (twomv) {
+                 mvbp  = v->twomvbp;
+                 dmv_x = dmv_y = 0;
+                 if (mvbp & 2) {
+                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
+                 }
+-                ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 2, v->range_x, v->range_y, 0);
+-                ff_vc1_mc_4mv_luma(v, 0, 0, 0);
+-                ff_vc1_mc_4mv_luma(v, 1, 0, 0);
++                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 2, v->range_x, v->range_y, 0));
++                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, 0, 0, 0));
++                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, 1, 0, 0));
+                 dmv_x = dmv_y = 0;
+                 if (mvbp & 1) {
+                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
+                 }
+-                ff_vc1_pred_mv_intfr(v, 2, dmv_x, dmv_y, 2, v->range_x, v->range_y, 0);
+-                ff_vc1_mc_4mv_luma(v, 2, 0, 0);
+-                ff_vc1_mc_4mv_luma(v, 3, 0, 0);
+-                ff_vc1_mc_4mv_chroma4(v, 0, 0, 0);
++                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 2, dmv_x, dmv_y, 2, v->range_x, v->range_y, 0));
++                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, 2, 0, 0));
++                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, 3, 0, 0));
++                JX_WMV_S(3, ff_vc1_mc_4mv_chroma4(v, 0, 0, 0));
+             } else {
+                 mvbp = ff_vc1_mbmode_intfrp[v->fourmvswitch][idx_mbmode][2];
+                 dmv_x = dmv_y = 0;
+                 if (mvbp) {
+                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
+                 }
+-                ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, 0);
+-                ff_vc1_mc_1mv(v, 0);
++                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, 0));
++                JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
+             }
+             if (cbp)
+                 GET_MQUANT();  // p. 227
+@@ -1649,7 +1681,7 @@ static int vc1_decode_p_mb_intfr(VC1Context *v)
+             for (i = 0; i < 6; i++) {
+                 s->dc_val[s->block_index[i]] = 0;
+                 dst_idx += i >> 2;
+-                val = ((cbp >> (5 - i)) & 1);
++                val = !!(cbp & ff_jx_pow[5 - i]);
+                 if (!fieldtx)
+                     off = (i & 4) ? 0 : ((i & 1) * 8 + (i & 2) * 4 * s->linesize);
+                 else
+@@ -1661,7 +1693,7 @@ static int vc1_decode_p_mb_intfr(VC1Context *v)
+                                              CONFIG_GRAY && (i & 4) && (s->avctx->flags & AV_CODEC_FLAG_GRAY), &block_tt);
+                     if (pat < 0)
+                         return pat;
+-                    block_cbp |= pat << (i << 2);
++                    block_cbp |= pat * ff_jx_pow[i << 2];
+                     if (!v->ttmbf && ttmb < 8)
+                         ttmb = -1;
+                     first_block = 0;
+@@ -1680,13 +1712,13 @@ static int vc1_decode_p_mb_intfr(VC1Context *v)
+         v->blk_mv_type[s->block_index[1]] = 0;
+         v->blk_mv_type[s->block_index[2]] = 0;
+         v->blk_mv_type[s->block_index[3]] = 0;
+-        ff_vc1_pred_mv_intfr(v, 0, 0, 0, 1, v->range_x, v->range_y, 0);
+-        ff_vc1_mc_1mv(v, 0);
++        JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, 0, 0, 1, v->range_x, v->range_y, 0));
++        JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
+         v->fieldtx_plane[mb_pos] = 0;
+     }
+     if (v->overlap && v->pq >= 9)
+-        ff_vc1_p_overlap_filter(v);
+-    vc1_put_blocks_clamped(v, 1);
++        JX_WMV_S(4, ff_vc1_p_overlap_filter(v));
++    if (!v->jx) JX_WMV_S(6, vc1_put_blocks_clamped(v, 1));
+ 
+     v->cbp[s->mb_x]      = block_cbp;
+     v->ttblk[s->mb_x]    = block_tt;
+@@ -1737,7 +1769,7 @@ static int vc1_decode_p_mb_intfi(VC1Context *v)
+             v->mb_type[s->block_index[i]] = 1;
+             s->dc_val[s->block_index[i]]  = 0;
+             dst_idx += i >> 2;
+-            val = ((cbp >> (5 - i)) & 1);
++            val = !!(cbp & ff_jx_pow[5 - i]);
+             if (i == 2 || i == 3 || !s->first_slice_line)
+                 v->a_avail = v->mb_type[s->block_index[i] - s->block_wrap[i]];
+             if (i == 1 || i == 3 || s->mb_x)
+@@ -1749,8 +1781,8 @@ static int vc1_decode_p_mb_intfi(VC1Context *v)
+                 return ret;
+             if (CONFIG_GRAY && (i > 3) && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
+                 continue;
+-            v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[i]]);
+-            block_cbp |= 0xf << (i << 2);
++            if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[i]]));
++            block_cbp |= 0xf * ff_jx_pow[i << 2];
+         }
+     } else {
+         s->mb_intra = v->is_intra[s->mb_x] = 0;
+@@ -1762,8 +1794,8 @@ static int vc1_decode_p_mb_intfi(VC1Context *v)
+             if (idx_mbmode & 1) {
+                 get_mvdata_interlaced(v, &dmv_x, &dmv_y, &pred_flag);
+             }
+-            ff_vc1_pred_mv(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, v->mb_type, pred_flag, 0);
+-            ff_vc1_mc_1mv(v, 0);
++            JX_WMV_S(9, ff_vc1_pred_mv(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, v->mb_type, pred_flag, 0));
++            JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
+             mb_has_coeffs = !(idx_mbmode & 2);
+         } else { // 4-MV
+             v->fourmvbp = get_vlc2(gb, v->fourmvbp_vlc, VC1_4MV_BLOCK_PATTERN_VLC_BITS, 1);
+@@ -1771,10 +1803,10 @@ static int vc1_decode_p_mb_intfi(VC1Context *v)
+                 dmv_x = dmv_y = pred_flag = 0;
+                 if (v->fourmvbp & (8 >> i))
+                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, &pred_flag);
+-                ff_vc1_pred_mv(v, i, dmv_x, dmv_y, 0, v->range_x, v->range_y, v->mb_type, pred_flag, 0);
+-                ff_vc1_mc_4mv_luma(v, i, 0, 0);
++                JX_WMV_S(9, ff_vc1_pred_mv(v, i, dmv_x, dmv_y, 0, v->range_x, v->range_y, v->mb_type, pred_flag, 0));
++                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, i, 0, 0));
+             }
+-            ff_vc1_mc_4mv_chroma(v, 0);
++            JX_WMV_S(3, ff_vc1_mc_4mv_chroma(v, 0));
+             mb_has_coeffs = idx_mbmode & 1;
+         }
+         if (mb_has_coeffs)
+@@ -1790,7 +1822,7 @@ static int vc1_decode_p_mb_intfi(VC1Context *v)
+         for (i = 0; i < 6; i++) {
+             s->dc_val[s->block_index[i]] = 0;
+             dst_idx += i >> 2;
+-            val = ((cbp >> (5 - i)) & 1);
++            val = !!(cbp & ff_jx_pow[5 - i]);
+             off = (i & 4) ? 0 : (i & 1) * 8 + (i & 2) * 4 * s->linesize;
+             if (val) {
+                 pat = vc1_decode_p_block(v, v->block[v->cur_blk_idx][block_map[i]], i, mquant, ttmb,
+@@ -1800,7 +1832,7 @@ static int vc1_decode_p_mb_intfi(VC1Context *v)
+                                          &block_tt);
+                 if (pat < 0)
+                     return pat;
+-                block_cbp |= pat << (i << 2);
++                block_cbp |= pat * ff_jx_pow[i << 2];
+                 if (!v->ttmbf && ttmb < 8)
+                     ttmb = -1;
+                 first_block = 0;
+@@ -1808,8 +1840,8 @@ static int vc1_decode_p_mb_intfi(VC1Context *v)
+         }
+     }
+     if (v->overlap && v->pq >= 9)
+-        ff_vc1_p_overlap_filter(v);
+-    vc1_put_blocks_clamped(v, 1);
++        JX_WMV_S(4, ff_vc1_p_overlap_filter(v));
++    if (!v->jx) JX_WMV_S(6, vc1_put_blocks_clamped(v, 1));
+ 
+     v->cbp[s->mb_x]      = block_cbp;
+     v->ttblk[s->mb_x]    = block_tt;
+@@ -1884,7 +1916,7 @@ static int vc1_decode_b_mb(VC1Context *v)
+     if (skipped) {
+         if (direct)
+             bmvtype = BMV_TYPE_INTERPOLATED;
+-        ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype);
++        JX_WMV_S(9, ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype));
+         vc1_b_mc(v, dmv_x, dmv_y, direct, bmvtype);
+         return 0;
+     }
+@@ -1896,12 +1928,12 @@ static int vc1_decode_b_mb(VC1Context *v)
+         if (!v->ttmbf)
+             ttmb = get_vlc2(gb, ff_vc1_ttmb_vlc[v->tt_index], VC1_TTMB_VLC_BITS, 2);
+         dmv_x[0] = dmv_y[0] = dmv_x[1] = dmv_y[1] = 0;
+-        ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype);
++        JX_WMV_S(9, ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype));
+         vc1_b_mc(v, dmv_x, dmv_y, direct, bmvtype);
+     } else {
+         if (!mb_has_coeffs && !s->mb_intra) {
+             /* no coded blocks - effectively skipped */
+-            ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype);
++            JX_WMV_S(9, ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype));
+             vc1_b_mc(v, dmv_x, dmv_y, direct, bmvtype);
+             return 0;
+         }
+@@ -1910,18 +1942,18 @@ static int vc1_decode_b_mb(VC1Context *v)
+             s->cur_pic.qscale_table[mb_pos] = mquant;
+             s->ac_pred = get_bits1(gb);
+             cbp = 0;
+-            ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype);
++            JX_WMV_S(9, ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype));
+         } else {
+             if (bmvtype == BMV_TYPE_INTERPOLATED) {
+                 GET_MVDATA(dmv_x[0], dmv_y[0]);
+                 if (!mb_has_coeffs) {
+                     /* interpolated skipped block */
+-                    ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype);
++                    JX_WMV_S(9, ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype));
+                     vc1_b_mc(v, dmv_x, dmv_y, direct, bmvtype);
+                     return 0;
+                 }
+             }
+-            ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype);
++            JX_WMV_S(9, ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype));
+             if (!s->mb_intra) {
+                 vc1_b_mc(v, dmv_x, dmv_y, direct, bmvtype);
+             }
+@@ -1938,7 +1970,7 @@ static int vc1_decode_b_mb(VC1Context *v)
+     for (i = 0; i < 6; i++) {
+         s->dc_val[s->block_index[i]] = 0;
+         dst_idx += i >> 2;
+-        val = ((cbp >> (5 - i)) & 1);
++        val = !!(cbp & ff_jx_pow[5 - i]);
+         off = (i & 4) ? 0 : ((i & 1) * 8 + (i & 2) * 4 * s->linesize);
+         v->mb_type[s->block_index[i]] = s->mb_intra;
+         if (s->mb_intra) {
+@@ -1955,14 +1987,14 @@ static int vc1_decode_b_mb(VC1Context *v)
+                 return ret;
+             if (CONFIG_GRAY && (i > 3) && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
+                 continue;
+-            v->vc1dsp.vc1_inv_trans_8x8(v->blocks[i]);
+-            if (v->rangeredfrm)
++            if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->blocks[i]));
++            if (v->rangeredfrm && !v->jx)
+                 for (j = 0; j < 64; j++)
+                     v->blocks[i][j] *= 2;
+-            s->idsp.put_signed_pixels_clamped(v->blocks[i],
++            if (!v->jx) JX_WMV_S(6, s->idsp.put_signed_pixels_clamped(v->blocks[i],
+                                               s->dest[dst_idx] + off,
+                                               i & 4 ? s->uvlinesize
+-                                                    : s->linesize);
++                                                    : s->linesize));
+         } else if (val) {
+             int pat = vc1_decode_p_block(v, v->blocks[i], i, mquant, ttmb,
+                                          first_block, s->dest[dst_idx] + off,
+@@ -2024,7 +2056,7 @@ static int vc1_decode_b_mb_intfi(VC1Context *v)
+             v->mb_type[s->block_index[i]] = 1;
+             s->dc_val[s->block_index[i]]  = 0;
+             dst_idx += i >> 2;
+-            val = ((cbp >> (5 - i)) & 1);
++            val = !!(cbp & ff_jx_pow[5 - i]);
+             if (i == 2 || i == 3 || !s->first_slice_line)
+                 v->a_avail = v->mb_type[s->block_index[i] - s->block_wrap[i]];
+             if (i == 1 || i == 3 || s->mb_x)
+@@ -2036,15 +2068,15 @@ static int vc1_decode_b_mb_intfi(VC1Context *v)
+                 return ret;
+             if (CONFIG_GRAY && (i > 3) && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
+                 continue;
+-            v->vc1dsp.vc1_inv_trans_8x8(v->blocks[i]);
+-            if (v->rangeredfrm)
++            if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->blocks[i]));
++            if (v->rangeredfrm && !v->jx)
+                 for (j = 0; j < 64; j++)
+                     v->blocks[i][j] <<= 1;
+             off  = (i & 4) ? 0 : ((i & 1) * 8 + (i & 2) * 4 * s->linesize);
+-            s->idsp.put_signed_pixels_clamped(v->blocks[i],
++            if (!v->jx) JX_WMV_S(6, s->idsp.put_signed_pixels_clamped(v->blocks[i],
+                                               s->dest[dst_idx] + off,
+                                               (i & 4) ? s->uvlinesize
+-                                                      : s->linesize);
++                                                      : s->linesize));
+         }
+     } else {
+         s->mb_intra = v->is_intra[s->mb_x] = 0;
+@@ -2090,7 +2122,7 @@ static int vc1_decode_b_mb_intfi(VC1Context *v)
+                     return AVERROR_INVALIDDATA;
+                 }
+             }
+-            ff_vc1_pred_b_mv_intfi(v, 0, dmv_x, dmv_y, 1, pred_flag);
++            JX_WMV_S(9, ff_vc1_pred_b_mv_intfi(v, 0, dmv_x, dmv_y, 1, pred_flag));
+             vc1_b_mc(v, dmv_x, dmv_y, (bmvtype == BMV_TYPE_DIRECT), bmvtype);
+             mb_has_coeffs = !(idx_mbmode & 2);
+         } else { // 4-MV
+@@ -2106,10 +2138,10 @@ static int vc1_decode_b_mb_intfi(VC1Context *v)
+                                              &dmv_y[bmvtype == BMV_TYPE_BACKWARD],
+                                          &pred_flag[bmvtype == BMV_TYPE_BACKWARD]);
+                 }
+-                ff_vc1_pred_b_mv_intfi(v, i, dmv_x, dmv_y, 0, pred_flag);
+-                ff_vc1_mc_4mv_luma(v, i, bmvtype == BMV_TYPE_BACKWARD, 0);
++                JX_WMV_S(9, ff_vc1_pred_b_mv_intfi(v, i, dmv_x, dmv_y, 0, pred_flag));
++                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, i, bmvtype == BMV_TYPE_BACKWARD, 0));
+             }
+-            ff_vc1_mc_4mv_chroma(v, bmvtype == BMV_TYPE_BACKWARD);
++            JX_WMV_S(3, ff_vc1_mc_4mv_chroma(v, bmvtype == BMV_TYPE_BACKWARD));
+             mb_has_coeffs = idx_mbmode & 1;
+         }
+         if (mb_has_coeffs)
+@@ -2125,7 +2157,7 @@ static int vc1_decode_b_mb_intfi(VC1Context *v)
+         for (i = 0; i < 6; i++) {
+             s->dc_val[s->block_index[i]] = 0;
+             dst_idx += i >> 2;
+-            val = ((cbp >> (5 - i)) & 1);
++            val = !!(cbp & ff_jx_pow[5 - i]);
+             off = (i & 4) ? 0 : (i & 1) * 8 + (i & 2) * 4 * s->linesize;
+             if (val) {
+                 pat = vc1_decode_p_block(v, v->blocks[i], i, mquant, ttmb,
+@@ -2134,7 +2166,7 @@ static int vc1_decode_b_mb_intfi(VC1Context *v)
+                                          CONFIG_GRAY && (i & 4) && (s->avctx->flags & AV_CODEC_FLAG_GRAY), &block_tt);
+                 if (pat < 0)
+                     return pat;
+-                block_cbp |= pat << (i << 2);
++                block_cbp |= pat * ff_jx_pow[i << 2];
+                 if (!v->ttmbf && ttmb < 8)
+                     ttmb = -1;
+                 first_block = 0;
+@@ -2220,7 +2252,7 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
+             v->mb_type[s->block_index[i]] = 1;
+             s->dc_val[s->block_index[i]]  = 0;
+             dst_idx += i >> 2;
+-            val = ((cbp >> (5 - i)) & 1);
++            val = !!(cbp & ff_jx_pow[5 - i]);
+             if (i == 2 || i == 3 || !s->first_slice_line)
+                 v->a_avail = v->mb_type[s->block_index[i] - s->block_wrap[i]];
+             if (i == 1 || i == 3 || s->mb_x)
+@@ -2232,7 +2264,7 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
+                 return ret;
+             if (CONFIG_GRAY && i > 3 && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
+                 continue;
+-            v->vc1dsp.vc1_inv_trans_8x8(v->blocks[i]);
++            if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->blocks[i]));
+             if (i < 4) {
+                 stride_y = s->linesize << fieldtx;
+                 off = (fieldtx) ? ((i & 1) * 8) + ((i & 2) >> 1) * s->linesize : (i & 1) * 8 + 4 * (i & 2) * s->linesize;
+@@ -2240,9 +2272,9 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
+                 stride_y = s->uvlinesize;
+                 off = 0;
+             }
+-            s->idsp.put_signed_pixels_clamped(v->blocks[i],
++            if (!v->jx) JX_WMV_S(6, s->idsp.put_signed_pixels_clamped(v->blocks[i],
+                                               s->dest[dst_idx] + off,
+-                                              stride_y);
++                                              stride_y));
+         }
+     } else {
+         s->mb_intra = v->is_intra[s->mb_x] = 0;
+@@ -2321,14 +2353,14 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
+             if (direct) {
+                 if (twomv) {
+                     for (i = 0; i < 4; i++) {
+-                        ff_vc1_mc_4mv_luma(v, i, 0, 0);
+-                        ff_vc1_mc_4mv_luma(v, i, 1, 1);
++                        JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, i, 0, 0));
++                        JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, i, 1, 1));
+                     }
+-                    ff_vc1_mc_4mv_chroma4(v, 0, 0, 0);
+-                    ff_vc1_mc_4mv_chroma4(v, 1, 1, 1);
++                    JX_WMV_S(3, ff_vc1_mc_4mv_chroma4(v, 0, 0, 0));
++                    JX_WMV_S(3, ff_vc1_mc_4mv_chroma4(v, 1, 1, 1));
+                 } else {
+-                    ff_vc1_mc_1mv(v, 0);
+-                    ff_vc1_interp_mc(v);
++                    JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
++                    JX_WMV_S(3, ff_vc1_interp_mc(v));
+                 }
+             } else if (twomv && bmvtype == BMV_TYPE_INTERPOLATED) {
+                 mvbp = v->fourmvbp;
+@@ -2339,28 +2371,28 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
+                     if (val)
+                         get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
+                     j = i > 1 ? 2 : 0;
+-                    ff_vc1_pred_mv_intfr(v, j, dmv_x, dmv_y, 2, v->range_x, v->range_y, dir);
+-                    ff_vc1_mc_4mv_luma(v, j, dir, dir);
+-                    ff_vc1_mc_4mv_luma(v, j+1, dir, dir);
++                    JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, j, dmv_x, dmv_y, 2, v->range_x, v->range_y, dir));
++                    JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, j, dir, dir));
++                    JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, j+1, dir, dir));
+                 }
+ 
+-                ff_vc1_mc_4mv_chroma4(v, 0, 0, 0);
+-                ff_vc1_mc_4mv_chroma4(v, 1, 1, 1);
++                JX_WMV_S(3, ff_vc1_mc_4mv_chroma4(v, 0, 0, 0));
++                JX_WMV_S(3, ff_vc1_mc_4mv_chroma4(v, 1, 1, 1));
+             } else if (bmvtype == BMV_TYPE_INTERPOLATED) {
+                 mvbp = v->twomvbp;
+                 dmv_x = dmv_y = 0;
+                 if (mvbp & 2)
+                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
+ 
+-                ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, 0);
+-                ff_vc1_mc_1mv(v, 0);
++                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, 0));
++                JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
+ 
+                 dmv_x = dmv_y = 0;
+                 if (mvbp & 1)
+                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
+ 
+-                ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, 1);
+-                ff_vc1_interp_mc(v);
++                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, 1));
++                JX_WMV_S(3, ff_vc1_interp_mc(v));
+             } else if (twomv) {
+                 dir = bmvtype == BMV_TYPE_BACKWARD;
+                 dir2 = dir;
+@@ -2370,12 +2402,12 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
+                 dmv_x = dmv_y = 0;
+                 if (mvbp & 2)
+                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
+-                ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 2, v->range_x, v->range_y, dir);
++                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 2, v->range_x, v->range_y, dir));
+ 
+                 dmv_x = dmv_y = 0;
+                 if (mvbp & 1)
+                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
+-                ff_vc1_pred_mv_intfr(v, 2, dmv_x, dmv_y, 2, v->range_x, v->range_y, dir2);
++                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 2, dmv_x, dmv_y, 2, v->range_x, v->range_y, dir2));
+ 
+                 if (mvsw) {
+                     for (i = 0; i < 2; i++) {
+@@ -2385,15 +2417,15 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
+                         s->mv[dir2][i+2][1] = s->mv[dir2][i][1] = s->cur_pic.motion_val[dir2][s->block_index[i]][1] = s->cur_pic.motion_val[dir2][s->block_index[i+2]][1];
+                     }
+                 } else {
+-                    ff_vc1_pred_mv_intfr(v, 0, 0, 0, 2, v->range_x, v->range_y, !dir);
+-                    ff_vc1_pred_mv_intfr(v, 2, 0, 0, 2, v->range_x, v->range_y, !dir);
++                    JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, 0, 0, 2, v->range_x, v->range_y, !dir));
++                    JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 2, 0, 0, 2, v->range_x, v->range_y, !dir));
+                 }
+ 
+-                ff_vc1_mc_4mv_luma(v, 0, dir, 0);
+-                ff_vc1_mc_4mv_luma(v, 1, dir, 0);
+-                ff_vc1_mc_4mv_luma(v, 2, dir2, 0);
+-                ff_vc1_mc_4mv_luma(v, 3, dir2, 0);
+-                ff_vc1_mc_4mv_chroma4(v, dir, dir2, 0);
++                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, 0, dir, 0));
++                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, 1, dir, 0));
++                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, 2, dir2, 0));
++                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, 3, dir2, 0));
++                JX_WMV_S(3, ff_vc1_mc_4mv_chroma4(v, dir, dir2, 0));
+             } else {
+                 dir = bmvtype == BMV_TYPE_BACKWARD;
+ 
+@@ -2402,17 +2434,17 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
+                 if (mvbp)
+                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
+ 
+-                ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, dir);
++                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, dir));
+                 v->blk_mv_type[s->block_index[0]] = 1;
+                 v->blk_mv_type[s->block_index[1]] = 1;
+                 v->blk_mv_type[s->block_index[2]] = 1;
+                 v->blk_mv_type[s->block_index[3]] = 1;
+-                ff_vc1_pred_mv_intfr(v, 0, 0, 0, 2, v->range_x, v->range_y, !dir);
++                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, 0, 0, 2, v->range_x, v->range_y, !dir));
+                 for (i = 0; i < 2; i++) {
+                     s->mv[!dir][i+2][0] = s->mv[!dir][i][0] = s->cur_pic.motion_val[!dir][s->block_index[i+2]][0] = s->cur_pic.motion_val[!dir][s->block_index[i]][0];
+                     s->mv[!dir][i+2][1] = s->mv[!dir][i][1] = s->cur_pic.motion_val[!dir][s->block_index[i+2]][1] = s->cur_pic.motion_val[!dir][s->block_index[i]][1];
+                 }
+-                ff_vc1_mc_1mv(v, dir);
++                JX_WMV_S(3, ff_vc1_mc_1mv(v, dir));
+             }
+ 
+             if (cbp)
+@@ -2423,7 +2455,7 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
+             for (i = 0; i < 6; i++) {
+                 s->dc_val[s->block_index[i]] = 0;
+                 dst_idx += i >> 2;
+-                val = ((cbp >> (5 - i)) & 1);
++                val = !!(cbp & ff_jx_pow[5 - i]);
+                 if (!fieldtx)
+                     off = (i & 4) ? 0 : ((i & 1) * 8 + (i & 2) * 4 * s->linesize);
+                 else
+@@ -2435,7 +2467,7 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
+                                              CONFIG_GRAY && (i & 4) && (s->avctx->flags & AV_CODEC_FLAG_GRAY), &block_tt);
+                     if (pat < 0)
+                         return pat;
+-                    block_cbp |= pat << (i << 2);
++                    block_cbp |= pat * ff_jx_pow[i << 2];
+                     if (!v->ttmbf && ttmb < 8)
+                         ttmb = -1;
+                     first_block = 0;
+@@ -2457,11 +2489,11 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
+ 
+             if (!direct) {
+                 if (bmvtype == BMV_TYPE_INTERPOLATED) {
+-                    ff_vc1_pred_mv_intfr(v, 0, 0, 0, 1, v->range_x, v->range_y, 0);
+-                    ff_vc1_pred_mv_intfr(v, 0, 0, 0, 1, v->range_x, v->range_y, 1);
++                    JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, 0, 0, 1, v->range_x, v->range_y, 0));
++                    JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, 0, 0, 1, v->range_x, v->range_y, 1));
+                 } else {
+                     dir = bmvtype == BMV_TYPE_BACKWARD;
+-                    ff_vc1_pred_mv_intfr(v, 0, 0, 0, 1, v->range_x, v->range_y, dir);
++                    JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, 0, 0, 1, v->range_x, v->range_y, dir));
+                     if (mvsw) {
+                         int dir2 = dir;
+                         if (mvsw)
+@@ -2477,7 +2509,7 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
+                         v->blk_mv_type[s->block_index[1]] = 1;
+                         v->blk_mv_type[s->block_index[2]] = 1;
+                         v->blk_mv_type[s->block_index[3]] = 1;
+-                        ff_vc1_pred_mv_intfr(v, 0, 0, 0, 2, v->range_x, v->range_y, !dir);
++                        JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, 0, 0, 2, v->range_x, v->range_y, !dir));
+                         for (i = 0; i < 2; i++) {
+                             s->mv[!dir][i+2][0] = s->mv[!dir][i][0] = s->cur_pic.motion_val[!dir][s->block_index[i+2]][0] = s->cur_pic.motion_val[!dir][s->block_index[i]][0];
+                             s->mv[!dir][i+2][1] = s->mv[!dir][i][1] = s->cur_pic.motion_val[!dir][s->block_index[i+2]][1] = s->cur_pic.motion_val[!dir][s->block_index[i]][1];
+@@ -2486,9 +2518,9 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
+                 }
+             }
+ 
+-            ff_vc1_mc_1mv(v, dir);
++            JX_WMV_S(3, ff_vc1_mc_1mv(v, dir));
+             if (direct || bmvtype == BMV_TYPE_INTERPOLATED) {
+-                ff_vc1_interp_mc(v);
++                JX_WMV_S(3, ff_vc1_interp_mc(v));
+             }
+             v->fieldtx_plane[mb_pos] = 0;
+         }
+@@ -2545,7 +2577,8 @@ static void vc1_decode_i_blocks(VC1Context *v)
+         init_block_index(v);
+         for (; s->mb_x < v->end_mb_x; s->mb_x++) {
+             update_block_index(s);
+-            s->bdsp.clear_blocks(v->block[v->cur_blk_idx][0]);
++            if (v->jx) ff_jx_mb(v);
++            if (!v->jx) s->bdsp.clear_blocks(v->block[v->cur_blk_idx][0]);
+             mb_pos = s->mb_x + s->mb_y * s->mb_width;
+             s->cur_pic.mb_type[mb_pos]                     = MB_TYPE_INTRA;
+             s->cur_pic.qscale_table[mb_pos]                = v->pq;
+@@ -2562,36 +2595,36 @@ static void vc1_decode_i_blocks(VC1Context *v)
+             for (k = 0; k < 6; k++) {
+                 v->mb_type[s->block_index[k]] = 1;
+ 
+-                val = ((cbp >> (5 - k)) & 1);
++                val = !!(cbp & ff_jx_pow[5 - k]);
+ 
+                 if (k < 4)
+                     val = vc1_coded_block_pred(&v->s, k, val);
+-                cbp |= val << (5 - k);
++                cbp |= val * ff_jx_pow[5 - k];
+ 
+                 vc1_decode_i_block(v, v->block[v->cur_blk_idx][block_map[k]], k, val, (k < 4) ? v->codingset : v->codingset2);
+ 
+                 if (CONFIG_GRAY && k > 3 && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
+                     continue;
+-                v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[k]]);
++                if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[k]]));
+             }
+ 
+             if (v->overlap && v->pq >= 9) {
+-                ff_vc1_i_overlap_filter(v);
+-                if (v->rangeredfrm)
++                JX_WMV_S(4, ff_vc1_i_overlap_filter(v));
++                if (v->rangeredfrm && !v->jx)
+                     for (k = 0; k < 6; k++)
+                         for (j = 0; j < 64; j++)
+                             v->block[v->cur_blk_idx][block_map[k]][j] *= 2;
+-                vc1_put_blocks_clamped(v, 1);
++                if (!v->jx) JX_WMV_S(6, vc1_put_blocks_clamped(v, 1));
+             } else {
+-                if (v->rangeredfrm)
++                if (v->rangeredfrm && !v->jx)
+                     for (k = 0; k < 6; k++)
+                         for (j = 0; j < 64; j++)
+                             v->block[v->cur_blk_idx][block_map[k]][j] = (v->block[v->cur_blk_idx][block_map[k]][j] - 64) * 2;
+-                vc1_put_blocks_clamped(v, 0);
++                if (!v->jx) JX_WMV_S(6, vc1_put_blocks_clamped(v, 0));
+             }
+ 
+             if (v->loop_filter)
+-                ff_vc1_i_loop_filter(v);
++                JX_WMV_S(5, ff_vc1_i_loop_filter(v));
+ 
+             if (get_bits_left(&v->gb) < 0) {
+                 ff_er_add_slice(&s->er, 0, 0, s->mb_x, s->mb_y, ER_MB_ERROR);
+@@ -2606,6 +2639,7 @@ static void vc1_decode_i_blocks(VC1Context *v)
+             v->cur_blk_idx = (v->cur_blk_idx + 1) % (v->end_mb_x + 2);
+         }
+ 
++        if (v->jx) ff_jx_row(v);
+         s->first_slice_line = 0;
+     }
+ 
+@@ -2669,7 +2703,8 @@ static int vc1_decode_i_blocks_adv(VC1Context *v)
+         for (;s->mb_x < s->mb_width; s->mb_x++) {
+             mquant = v->pq;
+             update_block_index(s);
+-            s->bdsp.clear_blocks(v->block[v->cur_blk_idx][0]);
++            if (v->jx) ff_jx_mb(v);
++            if (!v->jx) s->bdsp.clear_blocks(v->block[v->cur_blk_idx][0]);
+             mb_pos = s->mb_x + s->mb_y * s->mb_stride;
+             s->cur_pic.mb_type[mb_pos + v->mb_off]                         = MB_TYPE_INTRA;
+             for (int i = 0; i < 4; i++) {
+@@ -2704,11 +2739,11 @@ static int vc1_decode_i_blocks_adv(VC1Context *v)
+             for (k = 0; k < 6; k++) {
+                 v->mb_type[s->block_index[k]] = 1;
+ 
+-                val = ((cbp >> (5 - k)) & 1);
++                val = !!(cbp & ff_jx_pow[5 - k]);
+ 
+                 if (k < 4)
+                     val = vc1_coded_block_pred(&v->s, k, val);
+-                cbp |= val << (5 - k);
++                cbp |= val * ff_jx_pow[5 - k];
+ 
+                 v->a_avail = !s->first_slice_line || (k == 2 || k == 3);
+                 v->c_avail = !!s->mb_x || (k == 1 || k == 3);
+@@ -2718,14 +2753,14 @@ static int vc1_decode_i_blocks_adv(VC1Context *v)
+ 
+                 if (CONFIG_GRAY && k > 3 && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
+                     continue;
+-                v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[k]]);
++                if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[k]]));
+             }
+ 
+             if (v->overlap && (v->pq >= 9 || v->condover != CONDOVER_NONE))
+-                ff_vc1_i_overlap_filter(v);
+-            vc1_put_blocks_clamped(v, 1);
++                JX_WMV_S(4, ff_vc1_i_overlap_filter(v));
++            if (!v->jx) JX_WMV_S(6, vc1_put_blocks_clamped(v, 1));
+             if (v->loop_filter)
+-                ff_vc1_i_loop_filter(v);
++                JX_WMV_S(5, ff_vc1_i_loop_filter(v));
+ 
+             if (get_bits_left(gb) < 0) {
+                 // TODO: may need modification to handle slice coding
+@@ -2739,6 +2774,7 @@ static int vc1_decode_i_blocks_adv(VC1Context *v)
+             inc_blk_idx(v->left_blk_idx);
+             inc_blk_idx(v->cur_blk_idx);
+         }
++        if (v->jx) ff_jx_row(v);
+         s->first_slice_line = 0;
+     }
+ 
+@@ -2786,6 +2822,7 @@ static void vc1_decode_p_blocks(VC1Context *v)
+         init_block_index(v);
+         for (; s->mb_x < s->mb_width; s->mb_x++) {
+             update_block_index(s);
++            if (v->jx) ff_jx_mb(v);
+ 
+             if (v->fcm == ILACE_FIELD || (v->fcm == PROGRESSIVE && v->mv_type_is_raw) || v->skip_is_raw)
+                 if (get_bits_left(&v->gb) < 1) {
+@@ -2796,15 +2833,15 @@ static void vc1_decode_p_blocks(VC1Context *v)
+             if (v->fcm == ILACE_FIELD) {
+                 ret = vc1_decode_p_mb_intfi(v);
+                 if (apply_loop_filter)
+-                    ff_vc1_p_loop_filter(v);
++                    JX_WMV_S(5, ff_vc1_p_loop_filter(v));
+             } else if (v->fcm == ILACE_FRAME) {
+                 ret = vc1_decode_p_mb_intfr(v);
+                 if (apply_loop_filter)
+-                    ff_vc1_p_intfr_loop_filter(v);
++                    JX_WMV_S(5, ff_vc1_p_intfr_loop_filter(v));
+             } else {
+                 ret = vc1_decode_p_mb(v);
+                 if (apply_loop_filter)
+-                    ff_vc1_p_loop_filter(v);
++                    JX_WMV_S(5, ff_vc1_p_loop_filter(v));
+             }
+             if (ret < 0 || get_bits_left(&v->gb) < 0 || get_bits_count(&v->gb) < 0) {
+                 // TODO: may need modification to handle slice coding
+@@ -2830,6 +2867,7 @@ static void vc1_decode_p_blocks(VC1Context *v)
+         memmove(v->luma_mv_base,
+                 v->luma_mv - s->mb_stride,
+                 sizeof(v->luma_mv_base[0]) * 2 * s->mb_stride);
++        if (v->jx) ff_jx_row(v);
+         s->first_slice_line = 0;
+     }
+     ff_er_add_slice(&s->er, 0, s->start_mb_y << v->field_mode, s->mb_width - 1,
+@@ -2869,8 +2907,10 @@ static void vc1_decode_b_blocks(VC1Context *v)
+     for (s->mb_y = s->start_mb_y; s->mb_y < s->end_mb_y; s->mb_y++) {
+         s->mb_x = 0;
+         init_block_index(v);
++        if (v->jx) ff_jx_wait_next(v);
+         for (; s->mb_x < s->mb_width; s->mb_x++) {
+             update_block_index(s);
++            if (v->jx) ff_jx_mb(v);
+ 
+             if (v->fcm == ILACE_FIELD || v->skip_is_raw || v->dmb_is_raw)
+                 if (get_bits_left(&v->gb) < 1) {
+@@ -2881,15 +2921,15 @@ static void vc1_decode_b_blocks(VC1Context *v)
+             if (v->fcm == ILACE_FIELD) {
+                 vc1_decode_b_mb_intfi(v);
+                 if (v->loop_filter)
+-                    ff_vc1_b_intfi_loop_filter(v);
++                    JX_WMV_S(5, ff_vc1_b_intfi_loop_filter(v));
+             } else if (v->fcm == ILACE_FRAME) {
+                 vc1_decode_b_mb_intfr(v);
+                 if (v->loop_filter)
+-                    ff_vc1_p_intfr_loop_filter(v);
++                    JX_WMV_S(5, ff_vc1_p_intfr_loop_filter(v));
+             } else {
+                 vc1_decode_b_mb(v);
+                 if (v->loop_filter)
+-                    ff_vc1_i_loop_filter(v);
++                    JX_WMV_S(5, ff_vc1_i_loop_filter(v));
+             }
+             if (get_bits_left(&v->gb) < 0 || get_bits_count(&v->gb) < 0) {
+                 // TODO: may need modification to handle slice coding
+@@ -2908,6 +2948,7 @@ static void vc1_decode_b_blocks(VC1Context *v)
+         memmove(v->is_intra_base,
+                 v->is_intra - s->mb_stride,
+                 sizeof(v->is_intra_base[0]) * 2 * s->mb_stride);
++        if (v->jx) ff_jx_row(v);
+         s->first_slice_line = 0;
+     }
+     ff_er_add_slice(&s->er, 0, s->start_mb_y << v->field_mode, s->mb_width - 1,
+@@ -2918,8 +2959,10 @@ static void vc1_decode_skip_blocks(VC1Context *v)
+ {
+     MpegEncContext *s = &v->s;
+ 
+-    if (!v->s.last_pic.data[0])
++    if (v->jx || !v->s.last_pic.data[0]) {
++        if (v->jx) ff_er_add_slice(&s->er, 0, s->start_mb_y, s->mb_width - 1, s->end_mb_y - 1, ER_MB_END);
+         return;
++    }
+ 
+     ff_er_add_slice(&s->er, 0, s->start_mb_y, s->mb_width - 1, s->end_mb_y - 1, ER_MB_END);
+     s->first_slice_line = 1;
+@@ -2936,6 +2979,7 @@ static void vc1_decode_skip_blocks(VC1Context *v)
+ 
+ void ff_vc1_decode_blocks(VC1Context *v)
+ {
++    if (!jx_wmv_ac_ok) jx_wmv_ac_init();
+ 
+     v->esc3_level_length = 0;
+     if (v->x8_type) {
+diff --git a/libavcodec/vc1_loopfilter.c b/libavcodec/vc1_loopfilter.c
+--- a/libavcodec/vc1_loopfilter.c
++++ b/libavcodec/vc1_loopfilter.c
+@@ -29,6 +29,7 @@
+ #include "avcodec.h"
+ #include "mpegvideo.h"
+ #include "vc1.h"
++#include "jx_wmv_pipe.h"
+ #include "vc1dsp.h"
+ 
+ static av_always_inline void vc1_h_overlap_filter(VC1Context *v, int16_t (*left_block)[64],
+@@ -131,6 +132,7 @@ void ff_vc1_i_overlap_filter(VC1Context *v)
+                            (v->condover == CONDOVER_ALL ||
+                             (v->over_flags_plane[mb_pos] &&
+                              ((i & 5) == 1 || v->over_flags_plane[mb_pos - 1])))))
++            if (v->jx) jx_wmv_smooth(v, 0, i); else
+             vc1_h_overlap_filter(v,
+                                  s->mb_x ? left_blk : cur_blk, cur_blk,
+                                  v->fcm == ILACE_FRAME && s->mb_x && v->fieldtx_plane[mb_pos - 1],
+@@ -148,12 +150,14 @@ void ff_vc1_i_overlap_filter(VC1Context *v)
+                                 (v->condover == CONDOVER_ALL ||
+                                  (v->over_flags_plane[mb_pos - 1] &&
+                                   ((i & 2) || v->over_flags_plane[mb_pos - 1 - s->mb_stride]))))))
++                if (v->jx) jx_wmv_smooth(v, 1, 6 + i); else
+                 vc1_v_overlap_filter(v, s->first_slice_line ? left_blk : topleft_blk, left_blk, i);
+             if (s->mb_x == s->mb_width - 1 &&
+                 (v->pq >= 9 || (v->profile == PROFILE_ADVANCED &&
+                                 (v->condover == CONDOVER_ALL ||
+                                  (v->over_flags_plane[mb_pos] &&
+                                   ((i & 2) || v->over_flags_plane[mb_pos - s->mb_stride]))))))
++                if (v->jx) jx_wmv_smooth(v, 0, 6 + i); else
+                 vc1_v_overlap_filter(v, s->first_slice_line ? cur_blk : top_blk, cur_blk, i);
+         }
+ }
+@@ -176,6 +180,7 @@ void ff_vc1_p_overlap_filter(VC1Context *v)
+             continue;
+ 
+         if (v->mb_type[s->block_index[i]] && v->mb_type[s->block_index[i] - 1])
++            if (v->jx) jx_wmv_smooth(v, 0, i); else
+             vc1_h_overlap_filter(v,
+                                  s->mb_x ? left_blk : cur_blk, cur_blk,
+                                  v->fcm == ILACE_FRAME && s->mb_x && v->fieldtx_plane[mb_pos - 1],
+@@ -190,10 +195,12 @@ void ff_vc1_p_overlap_filter(VC1Context *v)
+ 
+             if (s->mb_x && v->mb_type[s->block_index[i] - 2 + (i > 3)] &&
+                 v->mb_type[s->block_index[i] - s->block_wrap[i] - 2 + (i > 3)])
++                if (v->jx) jx_wmv_smooth(v, 1, 6 + i); else
+                 vc1_v_overlap_filter(v, s->first_slice_line ? left_blk : topleft_blk, left_blk, i);
+             if (s->mb_x == s->mb_width - 1)
+                 if (v->mb_type[s->block_index[i]] &&
+                     v->mb_type[s->block_index[i] - s->block_wrap[i]])
++                    if (v->jx) jx_wmv_smooth(v, 0, 6 + i); else
+                     vc1_v_overlap_filter(v, s->first_slice_line ? cur_blk : top_blk, cur_blk, i);
+         }
+ }
+@@ -277,6 +284,12 @@ void ff_vc1_i_loop_filter(VC1Context *v)
+     uint32_t flags = 0;
+     int i;
+ 
++    if (v->jx) {
++        if (v->fcm == ILACE_FRAME)
++            ff_jx_frame_filter(v, 1);
++        return;                /* else JxWmvSeg.filter = 1 says it all */
++    }
++
+     /* Within a MB, the vertical loop filter always runs before the horizontal.
+      * To accomplish that, we run the V loop filter on top and internal
+      * horizontal borders of the last overlap filtered MB. Then, we wait for
+@@ -480,6 +493,11 @@ void ff_vc1_p_loop_filter(VC1Context *v)
+     uint32_t flags;
+     int i;
+ 
++    if (v->jx) {
++        ff_jx_marks(v);
++        return;
++    }
++
+     /* Within a MB, the vertical loop filter always runs before the horizontal.
+      * To accomplish that, we run the V loop filter on all applicable
+      * horizontal borders of the MB above the last overlap filtered MB. Then,
+@@ -919,6 +937,11 @@ void ff_vc1_p_intfr_loop_filter(VC1Context *v)
+     uint8_t fieldtx;
+     int i;
+ 
++    if (v->jx) {
++        ff_jx_frame_filter(v, 0);
++        return;
++    }
++
+     /* Within a MB, the vertical loop filter always runs before the horizontal.
+      * To accomplish that, we run the V loop filter on all applicable
+      * horizontal borders of the MB above the last overlap filtered MB. Then,
+@@ -1180,6 +1203,11 @@ void ff_vc1_b_intfi_loop_filter(VC1Context *v)
+     uint32_t flags = 0;
+     int i;
+ 
++    if (v->jx) {
++        ff_jx_marks(v);
++        return;
++    }
++
+     /* Within a MB, the vertical loop filter always runs before the horizontal.
+      * To accomplish that, we run the V loop filter on all applicable
+      * horizontal borders of the MB above the currently decoded MB. Then,
+diff --git a/libavcodec/vc1_mc.c b/libavcodec/vc1_mc.c
+--- a/libavcodec/vc1_mc.c
++++ b/libavcodec/vc1_mc.c
+@@ -31,6 +31,7 @@
+ #include "mathops.h"
+ #include "mpegvideo.h"
+ #include "vc1.h"
++#include "jx_wmv_pipe.h"
+ 
+ static av_always_inline void vc1_scale_luma(uint8_t *srcY,
+                                             int k, int linesize)
+@@ -272,6 +273,12 @@ void ff_vc1_mc_1mv(VC1Context *v, int dir)
+         }
+     }
+ 
++    if (v->jx) {
++        const int f = (!dir && v->field_mode && v->cur_field_type != v->ref_field_type[dir] && v->second_field ? JX_WMV_SELF : dir ? JX_WMV_NEXT : 0) | (v->field_mode && v->ref_field_type[dir] ? JX_WMV_BOTTOM : 0);
++        ff_jx_pred(v, src_x, src_y, 0, (mx & 3) | (my & 3) << 2, f); ff_jx_pred(v, uvsrc_x, uvsrc_y, 0, (uvmx & 3) | (uvmy & 3) << 2, f | JX_WMV_CHROMA | JX_WMV_8);
++        if (v->field_mode) v->mv_f[dir][s->block_index[4] + v->mb_off] = v->mv_f[dir][s->block_index[5] + v->mb_off] = v->cur_field_type != v->ref_field_type[dir];
++        return;
++    }
+     srcY += src_y   * s->linesize   + src_x;
+     srcU += uvsrc_y * s->uvlinesize + uvsrc_x;
+     srcV += uvsrc_y * s->uvlinesize + uvsrc_x;
+@@ -553,6 +560,7 @@ void ff_vc1_mc_4mv_luma(VC1Context *v, int n, int dir, int avg)
+             src_y = av_clip(src_y, -18, s->avctx->coded_height + 1);
+     }
+ 
++    if (v->jx) { ff_jx_pred(v, src_x, src_y, (n & 1) * 8 | (fieldmv ? n > 1 : (n & 2) * 4) << 4, (mx & 3) | (my & 3) << 2, ((!dir && v->field_mode && v->cur_field_type != v->ref_field_type[dir] && v->second_field ? JX_WMV_SELF : dir ? JX_WMV_NEXT : 0) | (v->field_mode && v->ref_field_type[dir] ? JX_WMV_BOTTOM : 0)) | JX_WMV_8 | (avg ? JX_WMV_AVG : 0) | (fieldmv ? JX_WMV_LINES : 0)); return; }
+     srcY += src_y * s->linesize + src_x;
+     if (v->field_mode && v->ref_field_type[dir])
+         srcY += linesize;
+@@ -723,6 +731,11 @@ void ff_vc1_mc_4mv_chroma(VC1Context *v, int dir)
+         return;
+     }
+ 
++    if (v->jx) {
++        ff_jx_pred(v, uvsrc_x, uvsrc_y, 0, (uvmx & 3) | (uvmy & 3) << 2, ((!dir && v->field_mode && v->cur_field_type != chroma_ref_type && v->second_field ? JX_WMV_SELF : dir ? JX_WMV_NEXT : 0) | (v->field_mode && chroma_ref_type ? JX_WMV_BOTTOM : 0)) | JX_WMV_CHROMA | JX_WMV_8);
++        if (v->field_mode) v->mv_f[dir][s->block_index[4] + v->mb_off] = v->mv_f[dir][s->block_index[5] + v->mb_off] = v->cur_field_type != chroma_ref_type;
++        return;
++    }
+     srcU += uvsrc_y * s->uvlinesize + uvsrc_x;
+     srcV += uvsrc_y * s->uvlinesize + uvsrc_x;
+ 
+@@ -894,6 +907,7 @@ void ff_vc1_mc_4mv_chroma4(VC1Context *v, int dir, int dir2, int avg)
+         }
+         if (!srcU)
+             return;
++        if (v->jx) { ff_jx_pred(v, uvsrc_x, uvsrc_y, (i & 1) * 4 | (i & 2 ? v_dist : 0) << 4, (uvmx_field[i] & 3) | (uvmy_field[i] & 3) << 2, ((i < 2 ? dir : dir2) ? JX_WMV_NEXT : 0) | JX_WMV_CHROMA | JX_WMV_4 | (avg ? JX_WMV_AVG : 0) | (fieldmv ? JX_WMV_LINES : 0)); continue; }
+         srcU += uvsrc_y * s->uvlinesize + uvsrc_x;
+         srcV += uvsrc_y * s->uvlinesize + uvsrc_x;
+         uvmx_field[i] = (uvmx_field[i] & 3) << 1;
+@@ -1056,6 +1070,7 @@ void ff_vc1_interp_mc(VC1Context *v)
+         }
+     }
+ 
++    if (v->jx) { const int f = JX_WMV_NEXT | JX_WMV_AVG | (v->field_mode && v->ref_field_type[1] ? JX_WMV_BOTTOM : 0); ff_jx_pred(v, src_x, src_y, 0, (mx & 3) | (my & 3) << 2, f); ff_jx_pred(v, uvsrc_x, uvsrc_y, 0, (uvmx & 3) | (uvmy & 3) << 2, f | JX_WMV_CHROMA | JX_WMV_8); return; }
+     srcY += src_y   * s->linesize   + src_x;
+     srcU += uvsrc_y * s->uvlinesize + uvsrc_x;
+     srcV += uvsrc_y * s->uvlinesize + uvsrc_x;
+diff --git a/libavcodec/vc1_parser.c b/libavcodec/vc1_parser.c
+--- a/libavcodec/vc1_parser.c
++++ b/libavcodec/vc1_parser.c
+@@ -30,6 +30,7 @@
+ #include "parser.h"
+ #include "parser_internal.h"
+ #include "vc1.h"
++#include "libavutil/intreadwrite.h"
+ #include "get_bits.h"
+ #include "vc1dsp.h"
+ 
+@@ -54,12 +55,45 @@ typedef struct VC1ParseContext {
+     ParseContext pc;
+     VC1Context v;
+     uint8_t prev_start_code;
++    int seen;                                                /* a picture was here already */
+     size_t bytes_to_skip;
+     uint8_t unesc_buffer[UNESCAPED_LIMIT];
+     size_t unesc_index;
+     VC1ParseSearchState search_state;
+ } VC1ParseContext;
+ 
++static void vc1_kind(VC1ParseContext *vpc, AVCodecContext *avctx, int interlaced)
++{
++    if (!vpc->seen || interlaced)
++        avctx->field_order = interlaced ? AV_FIELD_TT : AV_FIELD_PROGRESSIVE;
++    vpc->seen = 1;
++}
++
++/* Matroska, MP4 and ASF: the sequence header may be in the extradata only, and pictures may have no start code */
++static void vc1_look(VC1ParseContext *vpc, AVCodecContext *avctx, const uint8_t *buf, int size)
++{
++    const uint8_t *e = avctx->extradata;
++    uint8_t h[6];
++    int i, n = 0;
++    if (avctx->codec_id != AV_CODEC_ID_VC1 || !e)
++        return;
++    for (i = 0; i + 4 < avctx->extradata_size && AV_RB32(e + i) != VC1_CODE_SEQHDR; i++) ;
++    for (i += 4; i < avctx->extradata_size && n < 6; i++)
++        if (!(n >= 2 && e[i] == 3 && !e[i - 1] && !e[i - 2]))
++            h[n++] = e[i];
++    if (n < 6 || h[0] >> 6 != PROFILE_ADVANCED)
++        return;
++    if (size > 4 && AV_RB24(buf) == 1) {
++        for (i = 0; i + 4 < size && AV_RB32(buf + i) != VC1_CODE_FRAME; i++) ;
++        if (i + 4 >= size)
++            return;
++        buf += i + 4;
++        size -= i + 4;
++    }
++    if (size > 0)
++        vc1_kind(vpc, avctx, h[5] & 0x40 && buf[0] & 0x80);  /* INTERLACE of the sequence, then FCM of the picture */
++}
++
+ static void vc1_extract_header(AVCodecParserContext *s, AVCodecContext *avctx,
+                                const uint8_t *buf, int buf_size)
+ {
+@@ -112,6 +146,8 @@ static void vc1_extract_header(AVCodecParserContext *s, AVCodecContext *avctx,
+             s->field_order = vpc->v.tff ? AV_FIELD_TT : AV_FIELD_BB;
+         else
+             s->field_order = AV_FIELD_PROGRESSIVE;
++        if (!(s->flags & PARSER_FLAG_COMPLETE_FRAMES))
++            vc1_kind(vpc, avctx, vpc->v.fcm != PROGRESSIVE);
+ 
+         break;
+     }
+@@ -142,6 +178,9 @@ static int vc1_parse(AVCodecParserContext *s,
+     int next = END_NOT_FOUND;
+     int i = vpc->bytes_to_skip;
+ 
++    if (s->flags & PARSER_FLAG_COMPLETE_FRAMES && buf_size > 0)
++        vc1_look(vpc, avctx, buf, buf_size);
++
+     if (pic_found && buf_size == 0) {
+         /* EOF considered as end of frame */
+         memset(unesc_buffer + unesc_index, 0, UNESCAPED_THRESHOLD - unesc_index);
+diff --git a/libavcodec/vc1dec.c b/libavcodec/vc1dec.c
+--- a/libavcodec/vc1dec.c
++++ b/libavcodec/vc1dec.c
+@@ -44,6 +44,11 @@
+ #include "simple_idct.h"
+ #include "vc1.h"
+ #include "vc1data.h"
++#include "jx_choose.h"
++#include "xenon_av.h"
++#include "jx_wmv_time.h"
++#include "jx_wmv_pipe.h"
++#include "jx_wmv_fast.h"
+ #include "vc1_vlc_data.h"
+ #include "libavutil/attributes.h"
+ #include "libavutil/avassert.h"
+@@ -465,15 +470,21 @@ av_cold int ff_vc1_decode_init(AVCodecContext *avctx)
+     avctx->pix_fmt = vc1_get_format(avctx);
+ 
+     ret = ff_mpv_common_init(s);
+-    if (ret < 0)
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "VC-1: no main memory (malloc) for the picture tables\n");
+         return ret;
++    }
+ 
+     ret = vc1_decode_init_alloc_tables(v);
+     if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "VC-1: no main memory (malloc) for the macroblock tables\n");
+         vc1_decode_reset(avctx);
+         return ret;
+     }
+-    return 0;
++    ret = avctx->codec_id == AV_CODEC_ID_VC1 || avctx->codec_id == AV_CODEC_ID_WMV3 ? ff_jx_open(v) : 0;
++    if (ret < 0)
++        vc1_decode_reset(avctx);
++    return ret;
+ }
+ 
+ av_cold void ff_vc1_init_transposed_scantables(VC1Context *v)
+@@ -614,6 +625,23 @@ av_cold void ff_vc1_init_common(VC1Context *v)
+  * @todo TODO: Handle VC-1 IDUs (Transport level?)
+  * @todo TODO: Decipher remaining bits in extra_data
+  */
++static int first(AVCodecContext *avctx)
++{
++    VC1Context *const v = avctx->priv_data;
++    MpegEncContext *const s = &v->s;
++    int ret = ff_vc1_decode_init(avctx);
++    if (ret < 0)
++        return ret;
++    s->low_delay = !avctx->has_b_frames || v->res_sprite;
++    if (v->profile == PROFILE_ADVANCED) {
++        if (avctx->coded_width <= 1 || avctx->coded_height <= 1)
++            return AVERROR_INVALIDDATA;
++        s->h_edge_pos = avctx->coded_width;
++        s->v_edge_pos = avctx->coded_height;
++    }
++    return 0;
++}
++
+ static av_cold int vc1_decode_init(AVCodecContext *avctx)
+ {
+     VC1Context *v = avctx->priv_data;
+@@ -718,7 +746,11 @@ static av_cold int vc1_decode_init(AVCodecContext *avctx)
+         avctx->level = v->level;
+ 
+     ff_blockdsp_init(&s->bdsp);
++    jx_choose_clear(&s->bdsp, avctx->codec_id);
+     ff_h264chroma_init(&v->h264chroma, 8);
++#if JX_WMV_VMX
++    if (JX_WMV_ON(4)) jxv_wmv_chroma(v->h264chroma.put_h264_chroma_pixels_tab, v->h264chroma.avg_h264_chroma_pixels_tab, 0);     /* only even positions occur here */
++#endif
+ 
+     avctx->has_b_frames = !!avctx->max_b_frames;
+ 
+@@ -768,6 +800,13 @@ static av_cold int vc1_decode_init(AVCodecContext *avctx)
+             return AVERROR_PATCHWELCOME;
+         }
+     }
++    if (ff_xenon_mine(avctx) && !v->res_sprite && avctx->coded_width > 0 && avctx->coded_height > 0) {
++        ret = first(avctx);
++        if (ret < 0) {
++            ff_vc1_decode_end(avctx);
++            return ret;
++        }
++    }
+     return 0;
+ }
+ 
+@@ -776,6 +815,8 @@ static av_cold void vc1_decode_reset(AVCodecContext *avctx)
+     VC1Context *v = avctx->priv_data;
+     int i;
+ 
++    ff_jx_close(v);
++
+     av_frame_free(&v->sprite_output_frame);
+ 
+     for (i = 0; i < 4; i++)
+@@ -815,6 +856,7 @@ av_cold int ff_vc1_decode_end(AVCodecContext *avctx)
+ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+                             int *got_frame, AVPacket *avpkt)
+ {
++    int jx = 0;
+     const uint8_t *buf = avpkt->data;
+     int buf_size = avpkt->size, n_slices = 0, i, ret;
+     VC1Context *v = avctx->priv_data;
+@@ -841,6 +883,7 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+ 
+     /* no supplementary picture */
+     if (buf_size == 0) {
++        if (v->jx_wmv_pipe) { ret = ff_jx_pop(v, pict, got_frame, 1); return ret < 0 ? ret : buf_size; }
+         /* special case for last picture */
+         if (s->low_delay == 0 && s->next_pic.ptr) {
+             if ((ret = av_frame_ref(pict, s->next_pic.ptr->f)) < 0)
+@@ -1007,22 +1050,15 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+     }
+ 
+     if (!s->context_initialized) {
+-        ret = ff_vc1_decode_init(avctx);
++        if (jx_wmv_gpu == 2)
++            jx_wmv_gpu = 1;
++        ret = first(avctx);
+         if (ret < 0)
+             goto err;
+-
+-        s->low_delay = !avctx->has_b_frames || v->res_sprite;
+-
+-        if (v->profile == PROFILE_ADVANCED) {
+-            if(avctx->coded_width<=1 || avctx->coded_height<=1) {
+-                ret = AVERROR_INVALIDDATA;
+-                goto err;
+-            }
+-            s->h_edge_pos = avctx->coded_width;
+-            s->v_edge_pos = avctx->coded_height;
+-        }
+     }
+ 
++    if ((ret = ff_jx_begin(v)) < 0)
++        goto err;
+     // do parse frame header
+     v->pic_header_flag = 0;
+     v->first_pic_header_flag = 1;
+@@ -1069,6 +1105,7 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+         goto end;
+     }
+ 
++    ff_jx_begun(v);
+     if ((ret = ff_mpv_frame_start(s, avctx)) < 0) {
+         goto err;
+     }
+@@ -1240,6 +1277,7 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+     } else {
+         int header_ret = 0;
+ 
++        jx = ff_jx_started(v);
+         ff_mpeg_er_frame_start(s);
+ 
+         v->end_mb_x = s->mb_width;
+@@ -1274,6 +1312,7 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+             if (i) {
+                 v->pic_header_flag = 0;
+                 if (v->field_mode && i == n_slices1 + 2) {
++                    ff_jx_planes(v, 1);
+                     if ((header_ret = ff_vc1_parse_frame_header_adv(v, &v->gb)) < 0) {
+                         av_log(v->s.avctx, AV_LOG_ERROR, "Field header damaged\n");
+                         ret = AVERROR_INVALIDDATA;
+@@ -1314,7 +1353,8 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+                 av_log(v->s.avctx, AV_LOG_ERROR, "missing cbpcy_vlc\n");
+                 continue;
+             }
+-            ff_vc1_decode_blocks(v);
++            if (jx) { if ((ret = ff_jx_segment(v)) < 0) goto err; } else
++            JX_WMV_S(1, ff_vc1_decode_blocks(v));
+             if (i != n_slices) {
+                 v->gb = slices[i].gb;
+             }
+@@ -1327,6 +1367,7 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+             s->linesize                      >>= 1;
+             s->uvlinesize                    >>= 1;
+             if (v->s.pict_type != AV_PICTURE_TYPE_BI && v->s.pict_type != AV_PICTURE_TYPE_B) {
++                FFSWAP(uint8_t *, v->mv_f_next_base, v->mv_f_base);
+                 FFSWAP(uint8_t *, v->mv_f_next[0], v->mv_f[0]);
+                 FFSWAP(uint8_t *, v->mv_f_next[1], v->mv_f[1]);
+             }
+@@ -1335,17 +1376,30 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+                 get_bits_count(&v->gb), v->gb.size_in_bits);
+ //  if (get_bits_count(&v->gb) > buf_size * 8)
+ //      return -1;
+-        if(s->er.error_occurred && s->pict_type == AV_PICTURE_TYPE_B) {
++        if(!v->jx_wmv_pipe && s->er.error_occurred && s->pict_type == AV_PICTURE_TYPE_B) {
+             ret = AVERROR_INVALIDDATA;
+             goto err;
+         }
+-        if (   !v->field_mode
++        if (   !jx && !v->field_mode
+             && avctx->codec_id != AV_CODEC_ID_WMV3IMAGE
+             && avctx->codec_id != AV_CODEC_ID_VC1IMAGE)
+             ff_er_frame_end(&s->er, NULL);
+     }
+ 
+     ff_mpv_frame_end(s);
++    if (jx) {
++        for (i = 0; i < n_slices; i++) ff_jx_own(v, slices[i].buf);
++        n_slices = 0;
++        if (buf2) ff_jx_own(v, buf2);
++        ff_jx_submit(v, buf2 ? NULL : buf, buf_size); buf2 = NULL;
++    } else ff_jx_finished(v);
++    if (v->jx_wmv_pipe) {
++        if (s->pict_type == AV_PICTURE_TYPE_B || s->low_delay) ret = ff_jx_push(v, s->cur_pic.ptr);
++        else if (s->last_pic.ptr) ret = ff_jx_push(v, s->last_pic.ptr);
++        else ret = 0;
++        if (ret < 0 || (ret = ff_jx_pop(v, pict, got_frame, 0)) < 0) goto err;
++        goto end;
++    }
+ 
+     if (avctx->codec_id == AV_CODEC_ID_WMV3IMAGE || avctx->codec_id == AV_CODEC_ID_VC1IMAGE) {
+ image:
+@@ -1382,6 +1436,7 @@ image:
+ end:
+     ret = buf_size;
+ err:
++    if (ret < 0) ff_jx_given_up(v);
+     av_free(buf2);
+     for (i = 0; i < n_slices; i++)
+         av_free(slices[i].buf);
+@@ -1399,7 +1454,7 @@ const FFCodec ff_vc1_decoder = {
+     .init           = vc1_decode_init,
+     .close          = ff_vc1_decode_end,
+     FF_CODEC_DECODE_CB(vc1_decode_frame),
+-    .flush          = ff_mpeg_flush,
++    .flush          = ff_jx_flush,
+     .p.capabilities = AV_CODEC_CAP_DR1 | AV_CODEC_CAP_DELAY,
+     .hw_configs     = (const AVCodecHWConfigInternal *const []) {
+ #if CONFIG_VC1_DXVA2_HWACCEL
+@@ -1438,7 +1493,7 @@ const FFCodec ff_wmv3_decoder = {
+     .init           = vc1_decode_init,
+     .close          = ff_vc1_decode_end,
+     FF_CODEC_DECODE_CB(vc1_decode_frame),
+-    .flush          = ff_mpeg_flush,
++    .flush          = ff_jx_flush,
+     .p.capabilities = AV_CODEC_CAP_DR1 | AV_CODEC_CAP_DELAY,
+     .hw_configs     = (const AVCodecHWConfigInternal *const []) {
+ #if CONFIG_WMV3_DXVA2_HWACCEL
+diff --git a/libavcodec/vc1dsp.c b/libavcodec/vc1dsp.c
+--- a/libavcodec/vc1dsp.c
++++ b/libavcodec/vc1dsp.c
+@@ -35,6 +35,7 @@
+ #include "vc1dsp.h"
+ #include "startcode.h"
+ #include "vc1_common.h"
++#include "jx_wmv_fast.h"
+ 
+ /* Apply overlap transform to horizontal edge */
+ static void vc1_v_overlap_c(uint8_t *src, ptrdiff_t stride)
+@@ -1033,6 +1034,12 @@ av_cold void ff_vc1dsp_init(VC1DSPContext *dsp)
+     dsp->startcode_find_candidate = ff_startcode_find_candidate_c;
+     dsp->vc1_unescape_buffer      = vc1_unescape_buffer;
+ 
++#if JX_WMV_VMX
++    if (JX_WMV_ON(2)) { dsp->vc1_inv_trans_8x8 = jxv_wmv_t88; dsp->vc1_inv_trans_8x4 = jxv_wmv_add[1]; dsp->vc1_inv_trans_4x8 = jxv_wmv_add[2]; dsp->vc1_inv_trans_4x4 = jxv_wmv_add[3]; dsp->vc1_inv_trans_8x8_dc = jxv_wmv_add[4]; dsp->vc1_inv_trans_8x4_dc = jxv_wmv_add[5]; dsp->vc1_inv_trans_4x8_dc = jxv_wmv_add[6]; dsp->vc1_inv_trans_4x4_dc = jxv_wmv_add[7]; }
++    if (JX_WMV_ON(4)) { jxv_wmv_mspel(dsp->put_vc1_mspel_pixels_tab, dsp->avg_vc1_mspel_pixels_tab); jxv_wmv_chroma(dsp->put_no_rnd_vc1_chroma_pixels_tab, dsp->avg_no_rnd_vc1_chroma_pixels_tab, 1); }
++    if (JX_WMV_ON(8)) { dsp->vc1_v_s_overlap = jxv_wmv_ovv; dsp->vc1_h_s_overlap = jxv_wmv_ovh; }
++    if (JX_WMV_ON(16)) { dsp->vc1_v_loop_filter4 = jxv_wmv_lf[0]; dsp->vc1_v_loop_filter8 = jxv_wmv_lf[1]; dsp->vc1_v_loop_filter16 = jxv_wmv_lf[2]; dsp->vc1_h_loop_filter4 = jxv_wmv_lf[3]; dsp->vc1_h_loop_filter8 = jxv_wmv_lf[4]; dsp->vc1_h_loop_filter16 = jxv_wmv_lf[5]; }
++#endif
+ #if ARCH_AARCH64
+     ff_vc1dsp_init_aarch64(dsp);
+ #elif ARCH_ARM
+diff --git a/libavcodec/wmv2dec.c b/libavcodec/wmv2dec.c
+--- a/libavcodec/wmv2dec.c
++++ b/libavcodec/wmv2dec.c
+@@ -167,6 +167,7 @@ static void put_mspel8_mc22_c(uint8_t *dst, const uint8_t *src, ptrdiff_t stride
+     wmv2_mspel8_v_lowpass(dst, halfH + 8, stride, 8, 8);
+ }
+ 
++#include "jx_wmv_fast.h"
+ static av_cold void wmv2_mspel_init(WMV2DecContext *w)
+ {
+     w->put_mspel_pixels_tab[0] = ff_put_pixels8x8_c;
+@@ -177,6 +178,9 @@ static av_cold void wmv2_mspel_init(WMV2DecContext *w)
+     w->put_mspel_pixels_tab[5] = put_mspel8_mc12_c;
+     w->put_mspel_pixels_tab[6] = put_mspel8_mc22_c;
+     w->put_mspel_pixels_tab[7] = put_mspel8_mc32_c;
++#if JX_WMV_VMX
++    if (JX_WMV_ON(4)) jxv_wmv_wmv2_mspel(w->put_mspel_pixels_tab);
++#endif
+ }
+ 
+ void ff_mspel_motion(MPVContext *const s, uint8_t *dest_y,
+diff --git a/libavcodec/wmv2dsp.c b/libavcodec/wmv2dsp.c
+--- a/libavcodec/wmv2dsp.c
++++ b/libavcodec/wmv2dsp.c
+@@ -139,10 +139,14 @@ static void wmv2_idct_put_c(uint8_t *dest, ptrdiff_t line_size, int16_t *block)
+     }
+ }
+ 
++#include "jx_wmv_fast.h"
+ av_cold void ff_wmv2dsp_init(IDCTDSPContext *c)
+ {
+     c->idct_add  = wmv2_idct_add_c;
+     c->idct_put  = wmv2_idct_put_c;
++#if JX_WMV_VMX
++    if (JX_WMV_ON(128)) { c->idct_add = jxv_wmv_w2add; c->idct_put = jxv_wmv_w2put; }
++#endif
+     c->idct      = NULL;
+     c->perm_type = FF_IDCT_PERM_NONE;
+ 
+diff --git a/libavutil/Makefile b/libavutil/Makefile
+--- a/libavutil/Makefile
++++ b/libavutil/Makefile
+@@ -56,6 +56,7 @@ HEADERS = adler32.h                                                     \
+           hwcontext_videotoolbox.h                                      \
+           hwcontext_vdpau.h                                             \
+           hwcontext_vulkan.h                                            \
++          hwcontext_xenon.h                                             \
+           iamf.h                                                        \
+           imgutils.h                                                    \
+           intfloat.h                                                    \
+@@ -151,6 +152,7 @@ OBJS = adler32.o                                                        \
+        hdr_dynamic_vivid_metadata.o                                     \
+        hmac.o                                                           \
+        hwcontext.o                                                      \
++       hwcontext_xenon.o                                                \
+        iamf.o                                                           \
+        imgutils.o                                                       \
+        integer.o                                                        \
+diff --git a/libavutil/hwcontext.c b/libavutil/hwcontext.c
+--- a/libavutil/hwcontext.c
++++ b/libavutil/hwcontext.c
+@@ -72,6 +72,7 @@ static const HWContextType * const hw_table[] = {
+ #if CONFIG_OHCODEC
+     &ff_hwcontext_type_oh,
+ #endif
++    &ff_hwcontext_type_xenon,
+     NULL,
+ };
+ 
+@@ -90,6 +91,7 @@ static const char *const hw_type_names[] = {
+     [AV_HWDEVICE_TYPE_VULKAN] = "vulkan",
+     [AV_HWDEVICE_TYPE_AMF] = "amf",
+     [AV_HWDEVICE_TYPE_OHCODEC] = "ohcodec",
++    [AV_HWDEVICE_TYPE_XENON] = "xenon",
+ };
+ 
+ typedef struct FFHWDeviceContext {
+diff --git a/libavutil/hwcontext.h b/libavutil/hwcontext.h
+--- a/libavutil/hwcontext.h
++++ b/libavutil/hwcontext.h
+@@ -41,6 +41,7 @@ enum AVHWDeviceType {
+     AV_HWDEVICE_TYPE_AMF,
+     /* OpenHarmony Codec device */
+     AV_HWDEVICE_TYPE_OHCODEC,
++    AV_HWDEVICE_TYPE_XENON,
+ };
+ 
+ /**
+diff --git a/libavutil/hwcontext_internal.h b/libavutil/hwcontext_internal.h
+--- a/libavutil/hwcontext_internal.h
++++ b/libavutil/hwcontext_internal.h
+@@ -165,5 +165,6 @@ extern const HWContextType ff_hwcontext_type_mediacodec;
+ extern const HWContextType ff_hwcontext_type_vulkan;
+ extern const HWContextType ff_hwcontext_type_amf;
+ extern const HWContextType ff_hwcontext_type_oh;
++extern const HWContextType ff_hwcontext_type_xenon;
+ 
+ #endif /* AVUTIL_HWCONTEXT_INTERNAL_H */
+diff --git a/libavutil/pixdesc.c b/libavutil/pixdesc.c
+--- a/libavutil/pixdesc.c
++++ b/libavutil/pixdesc.c
+@@ -3267,6 +3267,10 @@ static const AVPixFmtDescriptor av_pix_fmt_descriptors[AV_PIX_FMT_NB] = {
+         .name = "ohcodec",
+         .flags = AV_PIX_FMT_FLAG_HWACCEL,
+     },
++    [AV_PIX_FMT_XENON] = {
++        .name = "xenon",
++        .flags = AV_PIX_FMT_FLAG_HWACCEL,
++    },
+ };
+ 
+ static const char * const color_range_names[] = {
+diff --git a/libavutil/pixfmt.h b/libavutil/pixfmt.h
+--- a/libavutil/pixfmt.h
++++ b/libavutil/pixfmt.h
+@@ -499,6 +499,8 @@ enum AVPixelFormat {
+ 
+     AV_PIX_FMT_OHCODEC, /// hardware decoding through openharmony
+ 
++    AV_PIX_FMT_XENON,     ///< picture of the Xbox 360 GPU library, see hwcontext_xenon.h. data[] must not be read
++
+     AV_PIX_FMT_NB         ///< number of pixel formats, DO NOT USE THIS if you want to link with shared libav* because the number of formats might differ between versions
+ };
+ 
+diff --git a/libavutil/thread.h b/libavutil/thread.h
+--- a/libavutil/thread.h
++++ b/libavutil/thread.h
+@@ -181,12 +181,13 @@ static inline int strict_pthread_once(pthread_once_t *once_control, void (*init_
+ 
+ #else
+ 
+-#define AVMutex char
++void jx_os_yield(void);
++#define AVMutex int
+ #define AV_MUTEX_INITIALIZER 0
+ 
+-static inline int ff_mutex_init(AVMutex *mutex, const void *attr){ return 0; }
+-static inline int ff_mutex_lock(AVMutex *mutex){ return 0; }
+-static inline int ff_mutex_unlock(AVMutex *mutex){ return 0; }
++static inline int ff_mutex_init(AVMutex *mutex, const void *attr){ *mutex = 0; return 0; }
++static inline int ff_mutex_lock(AVMutex *mutex){ while (__atomic_exchange_n(mutex, 1, __ATOMIC_ACQUIRE)) jx_os_yield(); return 0; }
++static inline int ff_mutex_unlock(AVMutex *mutex){ __atomic_store_n(mutex, 0, __ATOMIC_RELEASE); return 0; }
+ static inline int ff_mutex_destroy(AVMutex *mutex){ return 0; }
+ 
+ #define AVCond char
+@@ -199,15 +200,15 @@ static inline int ff_cond_wait(AVCond *cond, AVMutex *mutex){ return 0; }
+ static inline int ff_cond_timedwait(AVCond *cond, AVMutex *mutex,
+                                     const void *abstime){ return 0; }
+ 
+-#define AVOnce char
++#define AVOnce int
+ #define AV_ONCE_INIT 0
+ 
+-static inline int ff_thread_once(char *control, void (*routine)(void))
++static inline int ff_thread_once(AVOnce *control, void (*routine)(void))
+ {
+-    if (!*control) {
+-        routine();
+-        *control = 1;
+-    }
++    int none = 0;
++    if (__atomic_load_n(control, __ATOMIC_ACQUIRE) == 2) return 0;
++    if (__atomic_compare_exchange_n(control, &none, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) { routine(); __atomic_store_n(control, 2, __ATOMIC_RELEASE); }
++    else while (__atomic_load_n(control, __ATOMIC_ACQUIRE) != 2) jx_os_yield();
+     return 0;
+ }
+ 

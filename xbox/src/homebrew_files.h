@@ -33,13 +33,14 @@ static bool within(const char* path, const char* folder)                        
 static const Drive* driveOf(const char* path) { for (int i = 0; i < DRIVES; i++) { const size_t n = strlen(kDrives[i].link); if (!_strnicmp(path, kDrives[i].link, n) && (!path[n] || path[n] == '\\')) return &kDrives[i]; } return NULL; }
 static bool isRoot(const char* path) { const Drive* d = driveOf(path); return d && strlen(path) <= strlen(d->link) + 1; }
 static const char* leaf(const char* path) { const char* s = strrchr(path, '\\'); return s ? s + 1 : path; }
-// File names are UTF-8 for the system, the interface is Latin-1
-static void shown(char* to, int cap, const char* s)
+// File names are UTF-8 for the system; the interface keeps what its own font has in single bytes, see text.h
+static void shown(char* to, int cap, const char* s) { int n = 0; while (const UINT c = letters::next(s)) if (!letters::add(to, n, cap, c)) break; to[n] = 0; }
+static void stored(char* to, int cap, const char* s) { int n = 0; while (const UINT c = letters::next(s)) if (!letters::write(to, n, cap, c)) break; to[n] = 0; }
+static const char* nameOf(const char* path)                                              // for messages, worker thread only
 {
-    int n = 0; while (*s && n + 1 < cap) { const BYTE c = (BYTE)*s++; if ((c == 0xC2 || c == 0xC3) && (*s & 0xC0) == 0x80) to[n++] = (char)(c << 6 | (*s++ & 63)); else if (c >= 0xC4 && (*s & 0xC0) == 0x80) { while ((*s & 0xC0) == 0x80) s++; to[n++] = '?'; } else to[n++] = (char)c; } to[n] = 0;
+    static char t[4][64]; static int i; char* o = t[i = (i + 1) & 3]; shown(o, 64, leaf(path)); bool more = false; for (const char* c = o; *c; c++) more = more || letters::follow((BYTE)*c) && ((BYTE)c[1] & 0xC0) == 0x80;
+    if (more && strlen(o) > 40) letters::dots(o, letters::fit(o, 37), 64); return o;       // messages take 40 bytes of it, which must not end within a letter
 }
-static void stored(char* to, int cap, const char* s) { int n = 0; for (; *s && n + 2 < cap; s++) { const BYTE c = (BYTE)*s; if (c < 128) to[n++] = (char)c; else { to[n++] = (char)(0xC0 | c >> 6); to[n++] = (char)(0x80 | c & 63); } } to[n] = 0; }
-static const char* nameOf(const char* path) { static char t[4][64]; static int i; char* o = t[i = (i + 1) & 3]; shown(o, 64, leaf(path)); return o; }   // for messages, worker thread only
 static void nicePath(char* out, int cap, const char* path) { const Drive* d = driveOf(path); char t[PATH]; shown(t, sizeof t, d ? path + strlen(d->link) : path); _snprintf_s(out, cap, _TRUNCATE, "%s%s", d ? d->name : "", t); }
 static bool join(char* out, const char* folder, const char* name) { const size_t n = strlen(folder); return _snprintf_s(out, PATH, _TRUNCATE, "%s%s%s", folder, n && folder[n - 1] == '\\' ? "" : "\\", name) >= 0; }
 static void parent(char* path) { char* s = strrchr(path, '\\'); if (s && s > path) s[s[-1] == ':' ? 1 : 0] = 0; }          // of a drive's root: the root

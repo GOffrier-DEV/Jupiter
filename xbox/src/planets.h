@@ -88,7 +88,7 @@ static void update(const Frame& f)                                              
     for (int i = 0; i < WORLDS; i++)
     {
         const Planet& P = kPlanets[i]; Item it; it.world = i; it.rel = sub(P.C, f.cam.pos); it.dist = len(it.rel) / P.R;
-        if (it.dist < 1.02f || !visible(f.cam, it.rel, P.R * (i ? 1 + tab[i].top * tab[i].H : 2.36f))) continue;
+        if (it.dist < 1.02f || !visible(f.cam, it.rel, P.R * (i ? 1 + tab[i].top * tab[i].H : 2.36f))) continue; if (!(film_memory::there & film_memory::PLANET << i)) continue;   // after a film: its maps could not be read
         it.eye = mul(it.rel, -1 / P.R); it.px = 360 / (f.cam.th * sqrtf(it.dist * it.dist - 1));       // radius on screen
         const float a = spinAt[i] + sinf(f.time * .031f) * .035f * kLook[i].sway; it.cs = cosf(a); it.sn = sinf(a);
         int j = count++; while (j && items[j - 1].dist * kPlanets[items[j - 1].world].R > it.dist * P.R) { items[j] = items[j - 1]; j--; } items[j] = it;

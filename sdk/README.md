@@ -42,7 +42,7 @@ The build date comes from the compiler. Jupiter shows all of this under Homebrew
 | `jupiter::button(place, name, act)` | A row that does something at once |
 | `jupiter::toggle`, `choice`, `range`, `textSetting` | Settings. Jupiter shows, checks and saves them; read them with `jupiter::number(key)` and `jupiter::text(key)` |
 | `jupiter::decoder(d)` | New formats for the music player. Their files appear under Media > Music and play like all others. See [plugins/ffmpeg](../plugins/ffmpeg/FFmpeg.cpp) |
-| `jupiter::films(f)` | Films the console's player cannot open, or whose sound it cannot decode. For those who know Media Foundation, see [films.cpp](../plugins/ffmpeg/films.cpp) |
+| `jupiter::films(f)` | Films the console's player cannot open, or whose sound it cannot decode. For those who know Media Foundation, see [films.cpp](../plugins/ffmpeg/films.cpp). `f.engine` can replace that player altogether, see `JupiterFilmEngine` in [jupiter_plugin.h](jupiter_plugin.h) and [engine.cpp](../plugins/ffmpeg/engine.cpp) |
 | `jupiter::listen(fn)` | Events: once a second, another tab, a changed setting, Jupiter is closing |
 | `jupiter::idle(fn)` | Longer work in slices of 100 ms at most, while nothing else is going on |
 
@@ -66,7 +66,7 @@ The build date comes from the compiler. Jupiter shows all of this under Homebrew
 - `stop()` is also called when a new build arrives or the user switches the plugin off. Close what you opened.
 - Files go through the console's own functions, `CreateFile`, `ReadFile` and `WriteFile`, or `jupiter::read` and `jupiter::write`, which use them. The build refuses a
   plugin that uses `fopen`, `open` or C++ file streams.
-- Row ids are 1 to 65535. Text is Latin-1.
+- Row ids are 1 to 65535. Text is Latin-1 or UTF-8.
 - Memory you get from `read` goes back with `release`.
 
 ## When something goes wrong

@@ -8,10 +8,13 @@
 
 // Debug text, one thread at a time: two that print in the same moment can lock up the console's debug monitor, and with it both threads for good. Every message of Jupiter goes through here
 // Only test builds talk, and any build with a file debug.txt next to it: with a debugger that was cut off, the console waits at every message
-static volatile LONG printing; static int talks = -1; static void debugText(const char* t)
+static volatile LONG printing; static int talks = -1; static void (*heard)(const char*); static void debugText(const char* t)   // heard: film_trial.h writes everything down
 {
+    if (heard) heard(t);
     if (talks < 0)
-#if defined TEST_TAB || defined TEST_PAD || defined TEST_DECODE || defined TEST_READS || defined TEST_PLAYER || defined TEST_PLUGINS || defined TEST_MEDIA || defined TEST_BENCH || defined TEST_SHOTS || defined TEST_TOUR || defined TEST_PROFILE || defined TEST_SYSTEM || defined TEST_DUMP
+#if defined TEST_FILM_MEMORY
+        talks = 0;
+#elif defined TEST_TAB || defined TEST_PAD || defined TEST_DECODE || defined TEST_READS || defined TEST_PLAYER || defined TEST_PLUGINS || defined TEST_MEDIA || defined TEST_BENCH || defined TEST_SHOTS || defined TEST_TOUR || defined TEST_PROFILE || defined TEST_SYSTEM || defined TEST_DUMP
         talks = 1;
 #else
         talks = GetFileAttributesA("game:\\debug.txt") != 0xFFFFFFFF;
@@ -30,11 +33,16 @@ static D3DTexture *front[3], *scene;   // one on screen, one waiting, one being 
 static D3DSurface *hdrRT, *depthRT, *postRT;
 
 // ---- timing: the GPU raises an interrupt when it reaches each marker
-static volatile DWORD gpuStart, gpuTicks; static volatile LONG missed;   // written at interrupt level: integers only, no system calls
+static volatile DWORD gpuStart, gpuTicks; static volatile LONG missed, syncSwaps;   // written at interrupt level: integers only, no system calls
 static void WINAPI onGpu(DWORD which) { const DWORD t = __mftb32(); if (which) gpuTicks = t - gpuStart; else gpuStart = t; }
-static void WINAPI onSwap(D3DSWAPDATA* d) { const LONG late = (LONG)(d->SwapVBlank - d->LastSwapVBlank) - 1; if (late > 0) InterlockedExchangeAdd(&missed, late); }   // refreshes that showed an old picture
+static void WINAPI onSwap(D3DSWAPDATA* d) { const LONG late = (LONG)(d->SwapVBlank - d->LastSwapVBlank) - 1; if (late > 0) InterlockedExchangeAdd(&missed, late); if (!(d->Flags & D3DSWAPDATA_ASYNCHRONOUS)) InterlockedIncrement(&syncSwaps); }   // missed: refreshes that showed an old picture. syncSwaps: the GPU stood still until the picture was on the screen; Direct3D does that by itself when the scaler or the gamma changes
 
+#ifdef TEST_FILM_MEMORY
+namespace film_test { static void died(const char* what); }
+static void die(const char* what) { film_test::died(what); }
+#else
 static void die(const char* what) { OutputDebugStringA("JUPITER FATAL: "); OutputDebugStringA(what); OutputDebugStringA("\n"); DebugBreak(); }
+#endif
 #define CHECK(x) do { if (FAILED(x)) die(#x); } while (0)
 
 #include "settings.h"
@@ -49,6 +57,7 @@ static Assets assets;
 #include "events.h"
 #include "post.h"
 #include "sys.h"
+#include "letters.h"
 #include "shell.h"
 #include "homebrew_files.h"
 #include "package_sign.h"
@@ -59,6 +68,7 @@ static Assets assets;
 #include "tab_system.h"
 #include "hud.h"
 #include "sound.h"
+#include "film_trial.h"
 
 static D3DPRESENT_PARAMETERS pp;
 static void createDevice()
@@ -87,7 +97,7 @@ static void createDevice()
     CHECK(dev->CreateDepthStencilSurface(W, TILE_H, D3DFMT_D24FS8, D3DMULTISAMPLE_2_SAMPLES, 0, FALSE, &depthRT, &sp));
     ZeroMemory(&sp, sizeof sp);
     CHECK(dev->CreateRenderTarget(outW, outH, D3DFMT_A2B10G10R10, D3DMULTISAMPLE_NONE, 0, FALSE, &postRT, &sp));
-    CHECK(dev->CreateTexture(W, H, 1, 0, D3DFMT_A16B16G16R16F, 0, &scene, NULL));
+    film_memory::target(&scene, W, H, D3DFMT_A16B16G16R16F);
     for (int i = 0; i < 3; i++) CHECK(dev->CreateTexture(outW, outH, 1, 0, D3DFMT_LE_X2R10G10B10, 0, &front[i], NULL));
     dev->SetSwapMode(TRUE); dev->SetSwapCallback(onSwap);
 }
@@ -115,6 +125,11 @@ enum { P_ships = 1, P_debris = 2, P_fx = 4, P_events = 8, P_planets = 16, P_sky 
 #define TEST_PARTS 0xffff
 #endif
 static UINT gParts = TEST_PARTS;
+static UINT partsHere()                                                                  // after a film a file could be missing or memory short: what each part needs
+{
+    using namespace film_memory; static const struct { UINT needs, parts; } k[] = { { SHIPS, P_ships | P_ships_blend | P_shadow }, { SHIPS | DEBRIS, P_debris | P_debris_blend }, { SHIPS | FX, P_fx | P_fx_blend }, { EVENTS, P_events | P_events_blend }, { AIR, P_planets | P_planets_blend }, { SKY, P_sky } };
+    UINT p = gParts; if (there != ~0u) for (int i = 0; i < sizeof k / sizeof *k; i++) if ((there & k[i].needs) != k[i].needs) p &= ~k[i].parts; return p;
+}
 
 #ifdef TEST_BENCH                                                                       // real cost of every part: whole frame against the frame without it
 #ifndef BENCH_HOLD
@@ -174,11 +189,11 @@ static void shots(Director& d, D3DTexture* pic)
 static void renderScene(const Frame& f)
 {
     static const D3DRECT tiles[2] = { { 0, 0, W, TILE_H }, { 0, TILE_H, W, H } };
-    const D3DVECTOR4 black = { 0, 0, 0, 1 };
+    const D3DVECTOR4 black = { 0, 0, 0, 1 }; const UINT parts = partsHere();
     dev->SetRenderTarget(0, hdrRT); dev->SetDepthStencilSurface(depthRT);
     dev->BeginTiling(0, 2, tiles, &black, 0.0f, 0);                                     // depth clears to 0 = infinitely far
-#define OPAQUE(m) if (gParts & P_##m) { stateOpaque(); sceneConstants(f); m::draw(f); }
-#define BLEND(m) if (gParts & P_##m##_blend) { stateBlend(); sceneConstants(f); m::blend(f); }
+#define OPAQUE(m) if (parts & P_##m) { stateOpaque(); sceneConstants(f); m::draw(f); }
+#define BLEND(m) if (parts & P_##m##_blend) { stateBlend(); sceneConstants(f); m::blend(f); }
     OPAQUE(ships); OPAQUE(debris); OPAQUE(fx); OPAQUE(events); OPAQUE(planets); OPAQUE(sky);   // near to far
     BLEND(planets); BLEND(debris); BLEND(ships); BLEND(fx); BLEND(events);
     post::resolveDepth();
@@ -192,14 +207,27 @@ static void leaveAll()                                                          
 }
 
 extern "C" volatile LONG jupiterFrames[4] = { 0, 0, 0, 0 };                                // drawn, refreshes missed, height of the picture, a film runs: public, so that tests can read them from outside through the map file
+#ifdef TEST_FILM_MEMORY
+#include "film_memory_test.h"
+static bool filmWaits() { return film_test::waits; }
+#else
+static bool filmWaits() { return media_view::leaving(); }                                 // a film was opened: the scene fades out before it begins
+#endif
 void __cdecl main()
 {
-    moment("main"); settings::load(); moment("settings"); createDevice(); moment("device"); loadAssets(assets);
+#ifdef TEST_FILM_MEMORY
+    film_test::start();
+#endif
+    film_trial::start(); moment("main"); settings::load(); moment("settings"); createDevice(); moment("device"); loadAssets(assets);
     { char s[96]; sprintf_s(s, "assets on the GPU: %.2f MB, %u ships\n", assets.bytes / 1048576.0f, assets.ships); OutputDebugStringA(s); }
 #define LOAD(m) { const DWORD t = GetTickCount(); moment("> " #m); m::load(); char s[64]; sprintf_s(s, "load " #m " %u ms\n", GetTickCount() - t); OutputDebugStringA(s); }
     LOAD(ships); LOAD(planets); LOAD(sky); LOAD(debris); LOAD(fx); LOAD(events); LOAD(post);
     shell::tabs[0] = &tab_games::tab; shell::tabs[1] = &tab_homebrew::tab; shell::tabs[2] = &tab_media::tab; shell::tabs[3] = &tab_profile::tab; shell::tabs[4] = &tab_system::tab;
-    plugins::mfParts = &media_supply::parts; plugins::wrap(); shell::onLeave = leaveAll; media::load(&pp); LOAD(shell); LOAD(hud); LOAD(sound); if (sound::on) media_decoded::engine = sound::engine;
+    plugins::mfParts = &media_supply::parts; plugins::wrap(); shell::onLeave = leaveAll; LOAD(letters); media::load(&pp); LOAD(shell); LOAD(hud);
+#ifndef TEST_FILM_MEMORY
+    LOAD(sound);
+#endif
+    if (sound::on) media_decoded::engine = sound::engine;
     static Director d; d.init(); d.tab = settings::now.tab;
 #ifdef TEST_TAB                                                                        // test builds only: tests/xenia.ps1
     d.tab = TEST_TAB;
@@ -211,6 +239,7 @@ void __cdecl main()
     {
         QueryPerformanceCounter(&now); last = now;
         const LONG late = missed - lastMissed; lastMissed += late; const bool dropped = frame > 60 && late > 0; if (dropped) drops += late; jupiterFrames[0] = frame; jupiterFrames[1] = drops; jupiterFrames[2] = outH; jupiterFrames[3] = sys::resting;
+        if (film_trial::on) film_trial::frame(late, cpuMs);
         float dt = (1 + late) / refresh; if (dt > .1f) dt = .1f;                       // time follows the refreshes shown, not when the CPU happened to run
         WORD b = 0; SHORT lx = 0, ly = 0; BYTE lt = 0, rt = 0;
         for (DWORD i = 0; i < XUSER_MAX_COUNT; i++) { XINPUT_STATE s; if (XInputGetState(i, &s) != ERROR_SUCCESS) continue; b |= s.Gamepad.wButtons; if (abs(s.Gamepad.sThumbLX) > abs(lx)) lx = s.Gamepad.sThumbLX; if (abs(s.Gamepad.sThumbLY) > abs(ly)) ly = s.Gamepad.sThumbLY; lt = max(lt, s.Gamepad.bLeftTrigger); rt = max(rt, s.Gamepad.bRightTrigger); }
@@ -225,10 +254,16 @@ void __cdecl main()
         { static const char script[] = QUOTE(TEST_PAD); static UINT at = 0, n = 0; static char page; static int hold = TEST_WAIT; if (--hold <= 0 && at < sizeof script - 1) { const char k = script[at++]; n = k == 'H' ? 3 * TEST_STEP : k == 'G' ? 28 : k == 'J' ? 180 : min(4, TEST_STEP - 1); hold = k == 'W' ? 3 * TEST_STEP : k == 'H' ? 4 * TEST_STEP : k == 'G' ? 40 : k == 'J' ? 200 : k == 'Q' ? 5 : TEST_STEP; page = k; snap = k == 'S'; static WORD key;
             key = k == 'U' ? XINPUT_GAMEPAD_DPAD_UP : k == 'D' || k == 'J' ? XINPUT_GAMEPAD_DPAD_DOWN : k == '<' ? XINPUT_GAMEPAD_DPAD_LEFT : k == '>' ? XINPUT_GAMEPAD_DPAD_RIGHT : k == 'A' || k == 'H' || k == 'Q' || k == 'G' ? XINPUT_GAMEPAD_A : k == 'B' ? XINPUT_GAMEPAD_B : k == 'X' ? XINPUT_GAMEPAD_X : k == 'Y' ? XINPUT_GAMEPAD_Y : k == 'L' ? XINPUT_GAMEPAD_LEFT_SHOULDER : k == 'R' ? XINPUT_GAMEPAD_RIGHT_SHOULDER : 0; scripted = key; if (at == sizeof script - 1) OutputDebugStringA("PAD script done\n"); } if (page == 'G' && hold == 14) snap = true; if (n) { n--; b |= scripted; if (page == 'Z') lt = 255; if (page == 'V') rt = 255; } }
 #endif
-        b = shell::pad(b); if (shell::systemUi) lx = ly = lt = rt = 0; const WORD hit = b & ~was; was = b; const bool full = media::fullscreen(), stay = full || shell::asking();   // a question holds the ship where it is
+        b = shell::pad(b); if (shell::systemUi) lx = ly = lt = rt = 0; WORD hit = b & ~was; was = b; bool full = media::fullscreen();
+#ifdef TEST_FILM_MEMORY
+        full = film_test::step(d, frame);
+#endif
+        if (film_trial::on) hit |= film_trial::button();
+        const bool waits = filmWaits(); if (waits) { hit = b = 0; lx = ly = lt = rt = 0; }
+        const bool stay = full || waits || shell::asking();   // a question holds the ship where it is
         if (!stay && hit & XINPUT_GAMEPAD_LEFT_SHOULDER) d.go(d.tab - 1);
         if (!stay && hit & XINPUT_GAMEPAD_RIGHT_SHOULDER) d.go(d.tab + 1);
-        if (hit & XINPUT_GAMEPAD_BACK) settings::now.timing ^= 1; bool stats = settings::now.timing != 0;
+        if (!full && hit & XINPUT_GAMEPAD_BACK) settings::now.timing ^= 1; bool stats = settings::now.timing != 0;
 #ifdef TEST_TOUR
         { static float wait; if ((wait += dt) > 2.5f) { wait = 0; d.go(d.tab + 1); } }
 #endif
@@ -245,13 +280,18 @@ void __cdecl main()
 #endif
 
         static Frame f; fillFrame(f, d, dt, hit, frame); f.held = b; f.lx = lx; f.ly = ly; f.lt = lt; f.rt = rt; shell::pump();                                // update() never calls the GPU except to fill a Stream
-        media::update(f); if (leaveAsked) { media::leave(); InterlockedExchange(&leaveAsked, 0); }
-        if (full || media::fullscreen()) { sound::update(f); media::draw(f); } else {   // full: the button that closed a film must not reach the interface as well
+        if (film_trial::on) film_trial::gpuBegin(); media::update(f); letters::step(); if (leaveAsked) { media::leave(); InterlockedExchange(&leaveAsked, 0); }
+        // In a film nothing may clear, draw or resolve between Swap and media::update: the first drawing after Swap makes the GPU wait for the screen, and a player that decodes on the GPU needs just that time
+        if (full || media::fullscreen()) { sound::update(f); media::draw(f); dev->InsertFence(); /* hands all of it to the GPU now, not after the wait below */ } else {   // full: the button that closed a film must not reach the interface as well
         planets::update(f); ships::update(f); debris::update(f); fx::update(f); events::update(f); sky::update(f); hud::update(f); sound::update(f);
-        dev->InsertCallback(D3DCALLBACK_IMMEDIATE, onGpu, 0);
-        if (gParts & P_shadow) ships::preScene(f);
-        renderScene(f);
-        post::render(f, gpuMs, dropped, stats);
+        dev->InsertCallback(D3DCALLBACK_IMMEDIATE, onGpu, 0); bool fresh; const bool sceneHere = film_memory::step(dt, filmWaits(), fresh); if (fresh) { ships::shadowDirty = true; post::irisReady = false; }
+        if (sceneHere)
+        {
+            if (partsHere() & P_shadow) ships::preScene(f);
+            renderScene(f);
+            post::render(f, gpuMs, dropped, stats);
+        }
+        else { dev->SetDepthStencilSurface(NULL); dev->SetRenderTarget(0, postRT); const D3DVIEWPORT9 vp = { 0, 0, outW, outH, 0, 1 }; dev->SetViewport(&vp); dev->Clear(0, NULL, D3DCLEAR_TARGET, 0xff000000, 0, 0); }   // just after a film: the interface on black until the scene's textures are back
         if (gParts & P_hud) hud::draw(f);
         dev->InsertCallback(D3DCALLBACK_IMMEDIATE, onGpu, 1);
         }
@@ -263,6 +303,7 @@ void __cdecl main()
 #endif
         media::present();
         if (snap) { static int n; savePicture(front[frame % 3], n++); }
+        if (film_trial::on) film_trial::gpuEnd();
         dev->Swap(front[frame % 3], NULL); if (!frame) moment("picture");
         if (++frame % 300 == 0) { char s[128]; sprintf_s(s, "frame %u  gpu %.2f ms  worst %.2f ms  cpu %.2f ms  drops %u\n", frame, gpuMs, worst, cpuMs, drops); OutputDebugStringA(s); worst = 0; }
     }

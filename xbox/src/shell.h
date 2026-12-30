@@ -8,17 +8,17 @@ enum State { LOADING, READY, FAILED };
 enum { PAGE = 1, HOLD = 2, DIM = 4, TOGGLE = 8, ON = 16, HEADER = 32 };                 // row flags: opens a page; needs A held; cannot be chosen; a switch; the switch is on; a caption between rows
 enum Result { STAY, REFRESH, BACK, AWAY, OPEN };                                        // after an action: nothing, fill this page again, close it, the console is about to leave us, open the row as a page although it is no PAGE row
 enum { MAX_ROWS = 512, MAX_DEPTH = 8, MAX_IMAGES = 1024 };
-struct Row { char name[64], detail[64]; WORD flags; short image; DWORD id; ULONGLONG data; };   // text is Latin-1; image from shell::image or -1
+struct Row { char name[128], detail[64]; WORD flags; short image; DWORD id; ULONGLONG data; };   // text as in text.h; image from shell::image or -1
 struct Page
 {
     int tab, depth; DWORD kind; ULONGLONG data; char arg[260];                          // which page: kind 0 is the tab itself, the rest is up to the tab; a child gets kind = row.id, data = row.data, arg = what the parent put in childArg
-    char title[48], note[160], tip[160], a[24], x[24], y[24];                                     // note = shown when empty or failed; tip = a quiet line below the list; a, x, y = what the buttons do, empty = nothing
+    char title[128], note[160], tip[160], a[24], x[24], y[24];                                     // note = shown when empty or failed; tip = a quiet line below the list; a, x, y = what the buttons do, empty = nothing
     State state; int count; Row* rows; char childArg[260];
-    bool pictures; char opened[64];                                                     // set by shell.h: some row has a picture; name of the row that opened this page
+    bool pictures; char opened[128];                                                     // set by shell.h: some row has a picture; name of the row that opened this page
     Row* add(const char* name, const char* format = "", ...)
     {
-        if (count >= MAX_ROWS) return &rows[MAX_ROWS - 1]; Row& r = rows[count++]; ZeroMemory(&r, sizeof r); r.image = -1; strncpy_s(r.name, name, _TRUNCATE);
-        va_list v; va_start(v, format); _vsnprintf_s(r.detail, sizeof r.detail, _TRUNCATE, format, v); va_end(v); return &r;
+        if (count >= MAX_ROWS) return &rows[MAX_ROWS - 1]; Row& r = rows[count++]; ZeroMemory(&r, sizeof r); r.image = -1; letters::copy(r.name, sizeof r.name, name);
+        va_list v; va_start(v, format); _vsnprintf_s(r.detail, sizeof r.detail, _TRUNCATE, format, v); va_end(v); letters::whole(r.detail, sizeof r.detail); return &r;
     }
 };
 struct Tab                                                                              // implemented by tab_*.h
@@ -43,15 +43,15 @@ static volatile LONG leaving;                                                   
 static bool destructive(const char* yes) { static const char* const k[] = { "Delete", "Remove", "Erase", "Format", "Reset", "Clear", "Overwrite", "Replace", "Restore", "Turn off", "Restart", "Uninstall", "Sign out" }; for (int i = 0; i < sizeof k / sizeof *k; i++) if (!_strnicmp(yes, k[i], strlen(k[i]))) return true; return false; }
 static bool ask(const char* text, const char* yes = "Yes", const char* no = "Cancel", bool hold = false)
 {
-    strncpy_s(dialog.text, text, _TRUNCATE); strncpy_s(dialog.yes, yes, _TRUNCATE); strncpy_s(dialog.no, no, _TRUNCATE); dialog.hold = hold; dialog.careful = hold || destructive(yes); dialog.answer = 0; dialog.serial++; __lwsync(); dialog.open = 1;
+    letters::copy(dialog.text, sizeof dialog.text, text); strncpy_s(dialog.yes, yes, _TRUNCATE); strncpy_s(dialog.no, no, _TRUNCATE); dialog.hold = hold; dialog.careful = hold || destructive(yes); dialog.answer = 0; dialog.serial++; __lwsync(); dialog.open = 1;
 #ifdef TEST_DUMP
     sys::logf("ASK %s [%s/%s] -> no (test)\n", text, yes, no); dialog.answer = 2;
 #endif
     while (!dialog.answer) Sleep(10); dialog.open = 0; return dialog.answer == 1;
 }
-static bool progress(const char* text, float part) { if (!work.on) work.cancel = 0; strncpy_s(work.text, text, _TRUNCATE); work.part = part; __lwsync(); work.on = 1; return !work.cancel; }   // false: the user pressed B, stop and clean up
+static bool progress(const char* text, float part) { if (!work.on) work.cancel = 0; letters::copy(work.text, sizeof work.text, text); work.part = part; __lwsync(); work.on = 1; return !work.cancel; }   // false: the user pressed B, stop and clean up
 static void progressEnd() { work.on = 0; }
-static void toast(const char* format, ...) { va_list a; va_start(a, format); _vsnprintf_s(toastLine.text, sizeof toastLine.text, _TRUNCATE, format, a); va_end(a); __lwsync(); InterlockedIncrement(&toastLine.serial); sys::logf("TOAST %s\n", toastLine.text); }
+static void toast(const char* format, ...) { va_list a; va_start(a, format); _vsnprintf_s(toastLine.text, sizeof toastLine.text, _TRUNCATE, format, a); va_end(a); letters::whole(toastLine.text, sizeof toastLine.text); __lwsync(); InterlockedIncrement(&toastLine.serial); sys::logf("TOAST %s\n", toastLine.text); }
 static bool wait(XOVERLAPPED& o, DWORD limit = 30000) { for (DWORD t = GetTickCount(); !XHasOverlappedIoCompleted(&o); Sleep(5)) if (GetTickCount() - t > limit) { XCancelOverlapped(&o); return false; } return XGetOverlappedResult(&o, NULL, TRUE) == ERROR_SUCCESS; }
 static bool keyboard(DWORD user, const char* title, const char* start, char* out, int cap)   // the system's own keyboard
 {
@@ -80,7 +80,7 @@ static short image(ULONGLONG key, const void* bytes, DWORD size)
 
 // ---- pages. The interface owns what is visible; the worker fills a spare and hands it over. The worker only ever reads its own copies, so opening and closing pages is safe at any moment.
 static Page *stack[WORLDS][MAX_DEPTH]; static int depth[WORLDS], chosen[WORLDS][MAX_DEPTH], moved;   // moved = rows the selection shifted because the list around it changed
-struct Job { int op, tab, depth, row; WORD button; DWORD serial, id; ULONGLONG data; char name[64]; };   // op 0 fill, 1 act, 2 first fill of a page just opened. id, data, name = the row it is about
+struct Job { int op, tab, depth, row; WORD button; DWORD serial, id; ULONGLONG data; char name[128]; };   // op 0 fill, 1 act, 2 first fill of a page just opened. id, data, name = the row it is about
 static Job queue[64]; static volatile LONG waiting; static HANDLE bell; static CRITICAL_SECTION door;
 static Page *spare, *mine, *above; static Page* finished; static Job done; static volatile LONG hasDone; static volatile DWORD serials[WORLDS][MAX_DEPTH]; static volatile LONG stale[WORLDS][MAX_DEPTH];   // stale = something below changed, fill again when seen
 static volatile LONG busy, acting, front;                                               // worker is at work; a button is being carried out; the tab on screen, whose jobs go first
@@ -143,6 +143,7 @@ static void run()
 #endif
     for (;;)
     {
+        { static LONG away; if (away != sys::resting) { away = sys::resting; XSetThreadProcessor(GetCurrentThread(), away ? 3 : 2); } }   // during a film away from the hardware thread that decodes its picture
         static bool more; WaitForSingleObject(bell, more ? 2 : 1000); const DWORD now = GetTickCount(); static DWORD last, seen[WORLDS];
         if (now - last > 1000) { last = now; for (int t = 0; t < WORLDS; t++) if (tabs[t] && tabs[t]->stamp && (!sys::resting || t == 2)) { const DWORD v = tabs[t]->stamp(); if (v != seen[t]) { seen[t] = v; refresh(t); } } }
         for (Job j; take(j);) { busy = 1; work_(j); if (work.on) progressEnd(); if (j.op == 1) acting = 0; busy = 0; }
@@ -184,7 +185,7 @@ static void openRow(int tab, int i)
     if (d + 1 >= MAX_DEPTH) return; Page& c = *stack[tab][d + 1]; const bool again = c.tab == tab && c.kind == r->id && c.data == r->data && !strcmp(c.opened, r->name) && serials[tab][d + 1];   // the same page as last time: the selection is where it was
     if (!again) { chosen[tab][d + 1] = 0; if (d + 2 < MAX_DEPTH) stack[tab][d + 2]->opened[0] = 0; }
     EnterCriticalSection(&door); serials[tab][d + 1]++; stale[tab][d + 1] = 0;
-    c.tab = tab; c.depth = d + 1; c.kind = r->id; c.data = r->data; c.arg[0] = 0; strncpy_s(c.title, r->name, _TRUNCATE); strcpy_s(c.opened, r->name); c.count = 0; c.pictures = false; c.state = LOADING; c.tip[0] = c.note[0] = c.a[0] = c.x[0] = c.y[0] = 0; depth[tab]++;
+    c.tab = tab; c.depth = d + 1; c.kind = r->id; c.data = r->data; c.arg[0] = 0; strcpy_s(c.title, r->name); strcpy_s(c.opened, r->name); c.count = 0; c.pictures = false; c.state = LOADING; c.tip[0] = c.note[0] = c.a[0] = c.x[0] = c.y[0] = 0; depth[tab]++;
     LeaveCriticalSection(&door); post(2, tab, d + 1, i, 0, r);
 }
 static bool press(int tab, WORD button)                                                  // A, X or Y on the chosen row of the visible page. False: nothing happens

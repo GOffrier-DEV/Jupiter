@@ -1,27 +1,20 @@
 // The floating interface, drawn over the finished picture: five blade edges, the open one holds the page that shell.h has for it.
-// One vertex stream, one draw call, two textures (glyphs and pictures). Everything important is inside the 90% title-safe area (64..1216, 36..684).
+// One vertex stream, one draw call, three textures (two of letters.h, and pictures). Everything important is inside the 90% title-safe area (64..1216, 36..684).
 #pragma once
 #include "hud_vs.h"
 #include "hud_ps.h"
-#ifdef TEST_ALT_HUD                                                                     // a test build next to an installed Jupiter whose hud.bin has another layout
-#define HUD_FILE "game:\\media\\hud_m.bin"
-#else
-#define HUD_FILE "game:\\media\\hud.bin"
-#endif
 namespace hud
 {
-enum { CHARS = 224, FACES = 2, RING = CHARS * FACES, SOLID, CELLS, ROWS = 6, COUNTED = 12, PLACES = 64, MAX_VERTS = 9000 };
-enum { MEDIUM, SEMI };
+enum { ROWS = 6, COUNTED = 12, PLACES = 64, MAX_VERTS = 9000 };
+using letters::MEDIUM; using letters::SEMI; using letters::RING; using letters::SOLID; using letters::Glyph; using letters::glyph; using letters::atlas; using letters::atlasW; using letters::atlasH; using letters::atlasSpread; using letters::width; using letters::fitting;
 using shell::Page; using shell::Row;
 static const char* const kTabs[WORLDS] = { "Games", "Homebrew", "Media", "Profile", "System" };
 static const DWORD kHue[WORLDS] = { 0x8DC669, 0xE8974E, 0x8BA9C9, 0xD3A860, 0xA992CB }, kPale[WORLDS] = { 0xDCEBD2, 0xF6DFCB, 0xDAE4EE, 0xF0E3CB, 0xE5DDF0 };
 static const DWORD kPlate = 0x050806, kText = 0xCDD3CA, kBright = 0xECEFE8, kInk = 0x0A0E0B, kRed = 0xB3131B;
 
 struct Vert { float x, y, u, v; DWORD col; float gain, bias; };
-struct Glyph { WORD x, y, w, h; float left, top, adv; };
 struct P2 { float x, y; };
-static Glyph glyph[CELLS]; static signed char kern[FACES][CHARS][CHARS]; static float atlasW, atlasH, atlasEm, atlasSpread;
-static D3DTexture *atlas, *sheet; static D3DVertexShader* vs; static D3DPixelShader* ps; static D3DVertexDeclaration* decl; static Stream<Vert> stream;
+static D3DTexture* sheet; static D3DVertexShader* vs; static D3DPixelShader* ps; static D3DVertexDeclaration* decl; static Stream<Vert> stream;
 static Vert* out; static UINT used, drawn; static float ox, oy, dim, edgeL = -1e6f, edgeR = 1e6f;                     // where vertices go, offset and opacity applied to everything, and the soft edges of text that scrolls
 
 // what sound.h listens to; valid for the frame after update()
@@ -33,7 +26,7 @@ static struct
     int tab, deep; float show, intro, wait, level[WORLDS];                               // tab and page whose list is on screen, list opacity, seconds since it appeared, seconds it has been loading; level = depth, moving smoothly
     float railX[WORLDS], open[WORLDS], label[WORLDS];
     float at, scroll; short top[WORLDS][shell::MAX_DEPTH]; bool snap;                    // chosen row and first visible row, moving smoothly; where every page was scrolled to
-    float idle, quiet, drift, bump[2], nudge, flash, hold, sweep, actFor, still, clicked, gone, awayFor; bool holding, away; char going[64];
+    float idle, quiet, drift, bump[2], nudge, flash, hold, sweep, actFor, still, clicked, gone, awayFor; bool holding, away; char going[128];
     int titleTab, page; float titleA; WORD dir; float repeat, heldFor, pageRepeat;
     float ask, askHold, askH, optionY; int option; LONG askSerial; bool askHoldNeeded; char askText[256], askYes[24], askNo[24];
     float work, workFor, part, partSeen; char workText[96]; float toast, toastFor; LONG toastSerial; char toastText[128];
@@ -42,18 +35,6 @@ static struct
 
 static void load()
 {
-#ifdef TEST_FAKE                                                                         // the new atlas under a name of its own: other builds on the console still read the old one
-#define HUD_BIN "game:\\media\\hud_t.bin"
-#else
-#define HUD_BIN HUD_FILE
-#endif
-    DWORD size; BYTE* file = readFile(HUD_BIN, size); const DWORD* h = (const DWORD*)file;
-    const UINT w = h[1], n = h[2]; if (h[0] != 0x48554431 || h[3] != CHARS || size != 24 + sizeof glyph + sizeof kern + w * n) die("hud.bin layout");
-    atlasW = (float)w; atlasH = (float)n; atlasEm = (float)h[4]; atlasSpread = (float)h[5];
-    const BYTE* p = file + 24; memcpy(glyph, p, sizeof glyph); p += sizeof glyph; memcpy(kern, p, sizeof kern); p += sizeof kern;
-    atlas = new D3DTexture; UINT base, mip; XGSetTextureHeaderEx(w, n, 1, 0, D3DFMT_L8, 0, 0, 0, XGHEADER_CONTIGUOUS_MIP_OFFSET, 0, atlas, &base, &mip);
-    BYTE* mem = place(atlas, base, mip, assets); XGTileTextureLevel(w, n, 0, XGGetGpuFormat(D3DFMT_L8), 0, mem, NULL, p, w, NULL); XGOffsetResourceAddress(atlas, mem);
-    XPhysicalFree(file);
     const D3DVERTEXELEMENT9 e[] = { { 0, 0, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 }, { 0, 8, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0 },
         { 0, 16, D3DDECLTYPE_D3DCOLOR, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 0 }, { 0, 20, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 1 }, D3DDECL_END() };
     CHECK(dev->CreateVertexDeclaration(e, &decl)); CHECK(dev->CreateVertexShader(g_hud_vs, &vs)); CHECK(dev->CreatePixelShader(g_hud_ps, &ps));
@@ -72,28 +53,21 @@ static DWORD shade(DWORD rgb, float a) { return rgb | (DWORD)(sat(a * dim) * 255
 static void put(float x, float y, float u, float v, DWORD col, float gain, float bias) { out->x = x + ox; out->y = y + oy; out->u = u; out->v = v; out->col = col; out->gain = bias == .5f ? gain * outH / H : gain; out->bias = bias; out++; }   // more pixels, sharper edges; sequential writes only
 static bool room() { if (used + 4 > MAX_VERTS) return false; used += 4; return true; }
 
-static int slot(char c) { const BYTE b = (BYTE)c; return b < 32 ? '?' - 32 : b - 32; }
-static float width(int face, float size, const char* t) { float w = 0; for (; *t; t++) { const int a = slot(*t); w += glyph[face * CHARS + a].adv; if (t[1]) w += kern[face][a][slot(t[1])] / 512.0f; } return w * size; }
 static DWORD edge(DWORD col, float x) { const float k = min(sat((x - edgeL + 4) / 16), sat((edgeR - x) / 16)); return k >= 1 ? col : (col & 0xffffff) | (DWORD)((col >> 24) * k) << 24; }
-static void cell(const Glyph& g, float x, float y, float w, float h, float rx, float ry, DWORD col, float gain, float bias)   // rx, ry = direction of reading
+static void cell(float u0, float v0, float u1, float v1, float x, float y, float w, float h, float rx, float ry, DWORD col, float gain, float bias)   // rx, ry = direction of reading
 {
-    if (!g.w || (rx > 0 && (x > edgeR || x + w < edgeL - 4)) || !room()) return; const DWORD col2 = rx > 0 ? edge(col, x + w) : col; if (rx > 0) col = edge(col, x); const float u0 = g.x / atlasW, v0 = g.y / atlasH, u1 = (g.x + g.w) / atlasW, v1 = (g.y + g.h) / atlasH;
+    if ((rx > 0 && (x > edgeR || x + w < edgeL - 4)) || !room()) return; const DWORD col2 = rx > 0 ? edge(col, x + w) : col; if (rx > 0) col = edge(col, x);
     put(x, y, u0, v0, col, gain, bias); put(x + rx * w, y + ry * w, u1, v0, col2, gain, bias);
     put(x + rx * w - ry * h, y + ry * w + rx * h, u1, v1, col2, gain, bias); put(x - ry * h, y + rx * h, u0, v1, col, gain, bias);
 }
 // x, y = baseline start. halo = opacity of the soft dark edge that keeps text readable over a bright planet without a panel.
 static void text(int face, float size, float x, float y, const char* t, DWORD rgb, float a, float halo, bool up = false)
 {
-    if (a * dim < .004f) return; const float rx = up ? 0.0f : 1.0f, ry = up ? -1.0f : 0.0f, px = size / atlasEm;
+    if (a * dim < .004f) return; const float rx = up ? 0.0f : 1.0f, ry = up ? -1.0f : 0.0f; int n; letters::lay(face, t, n);
     for (int pass = halo > 0 ? 0 : 1; pass < 2; pass++)
     {
-        const DWORD col = pass ? shade(rgb, a) : shade(kPlate, a * halo); const float gain = pass ? 2 * atlasSpread * px : 2.6f, bias = pass ? .5f : 1.3f; float pen = 0;
-        for (const char* c = t; *c; c++)
-        {
-            const int i = slot(*c); const Glyph& g = glyph[face * CHARS + i]; const float l = pen + g.left * size, d = g.top * size;
-            cell(g, x + rx * l - ry * d, y + ry * l + rx * d, g.w * px, g.h * px, rx, ry, col, gain, bias);
-            pen += (g.adv + (c[1] ? kern[face][i][slot(c[1])] / 512.0f : 0)) * size;
-        }
+        const DWORD col = pass ? shade(rgb, a) : shade(kPlate, a * halo);
+        for (int i = 0; i < n; i++) { const letters::Spot& g = letters::spot[i]; const float l = g.x * size, d = g.y * size; cell(g.u0, g.v0, g.u1, g.v1, x + rx * l - ry * d, y + ry * l + rx * d, g.w * size, g.h * size, rx, ry, col, pass ? g.gain * size : 2.6f, pass ? .5f : 1.3f); }
     }
 }
 static void flat(P2 a, P2 b, P2 c, P2 d, DWORD ca, DWORD cb, DWORD cc, DWORD cd)
@@ -137,7 +111,7 @@ static void plate(float x, float y, float w, float h, float cut, float knee, DWO
 static void button(float x, float y, const char* t, DWORD rgb, float a)
 {
     const Glyph& g = glyph[RING]; const float w = g.w * .5f; const DWORD col = shade(rgb, a);
-    cell(g, x - w * .5f, y - w * .5f, w, w, 1, 0, col, atlasSpread, .5f); text(SEMI, 18, x - width(SEMI, 18, t) * .5f, y + 6.4f, t, rgb, a, 0);
+    cell(g.x / atlasW, g.y / atlasH, (g.x + g.w) / atlasW, (g.y + g.h) / atlasH, x - w * .5f, y - w * .5f, w, w, 1, 0, col, atlasSpread, .5f); text(SEMI, 18, x - width(SEMI, 18, t) * .5f, y + 6.4f, t, rgb, a, 0);
 }
 
 // ---- the blade edges. m = -1 mirrors for the right-hand stack; coordinates are the prototype's, relative to (x, 96)
@@ -168,19 +142,15 @@ static void rail(int k, float x, float m, float open, float a, float reach)
 }
 
 // ---- longer text
-static int fitting(int face, float size, const char* t, float room)                      // how many characters fit
-{
-    float w = 0; int n = 0; for (; t[n]; n++) { const int a = slot(t[n]); w += (glyph[face * CHARS + a].adv + (n ? kern[face][slot(t[n - 1])][a] / 512.0f : 0)) * size; if (w > room) break; } return n;
-}
-// One line in a given space. Too long: cut with an ellipsis, or, with time >= 0 (seconds since it was chosen), slowly read past from left to right.
+// One line in a given space. Too long: cut with an ellipsis, or, with time >= 0 (seconds since it was chosen), slowly read past from its start to its end.
 static void say(int face, float size, float x, float y, const char* t, DWORD rgb, float a, float halo, float room, float time = -1)
 {
     const float over = width(face, size, t) - room; if (over <= 0) { text(face, size, x, y, t, rgb, a, halo); return; }
     if (time < 0)
     {
-        char s[260]; int n = min(fitting(face, size, t, room - width(face, size, "\x85")), 256); while (n && t[n - 1] == ' ') n--; memcpy(s, t, n); s[n] = '\x85'; s[n + 1] = 0; text(face, size, x, y, s, rgb, a, halo); return;
+        char s[260]; text(face, size, x, y, letters::shortened(face, size, t, room, s, sizeof s), rgb, a, halo); return;
     }
-    const float go = over / 38, all = 1.4f + go + 1.8f + .3f, k = fmodf(time, all), off = over * sat((k - 1.4f) / go), blink = min(time < all ? 1.0f : sat(k / .3f), sat((all - k) / .3f));
+    const float go = over / 38, all = 1.4f + go + 1.8f + .3f, k = fmodf(time, all), gone = over * sat((k - 1.4f) / go), off = letters::rightToLeft(t) ? over - gone : gone, blink = min(time < all ? 1.0f : sat(k / .3f), sat((all - k) / .3f));
     edgeL = off > 0 ? x : -1e6f; edgeR = off < over ? x + room : 1e6f; text(face, size, x - off, y, t, rgb, a * blink, halo); edgeL = -1e6f; edgeR = 1e6f;
 }
 struct Lines { char s[10][128]; int n; };
@@ -188,9 +158,9 @@ static void wrap(Lines& o, int face, float size, const char* t, float room, int 
 {
     for (o.n = 0; *t && o.n < most; o.n++)
     {
-        while (*t == ' ') t++; const char* nl = strchr(t, '\n'); int n = min(fitting(face, size, t, room), 126); const bool last = o.n == most - 1; if (nl && nl - t <= n) n = (int)(nl - t);
-        else if (t[n] && last) { n = max(0, n - 1); while (n && t[n - 1] == ' ') n--; memcpy(o.s[o.n], t, n); o.s[o.n][n] = '\x85'; o.s[o.n][n + 1] = 0; o.n++; return; }
-        else if (t[n]) { int k = n; while (k > 0 && t[k] != ' ') k--; if (k) n = k; } n = max(n, *t && !(nl == t) ? 1 : 0); memcpy(o.s[o.n], t, n); o.s[o.n][n] = 0; t += n; if (*t == '\n') t++;
+        while (*t == ' ') t++; const char* nl = strchr(t, '\n'); int n = letters::fit(t, min(fitting(face, size, t, room), 124)); const bool last = o.n == most - 1; if (nl && nl - t <= n) n = (int)(nl - t);
+        else if (t[n] && last) { n = letters::fit(t, max(0, n - 1)); while (n && t[n - 1] == ' ') n--; memcpy(o.s[o.n], t, n); letters::dots(o.s[o.n], n, sizeof o.s[o.n]); o.n++; return; }
+        else if (t[n]) { int k = n; while (k > 0 && t[k] != ' ') k--; if (k) n = k; } const char* one = t; letters::next(one); n = max(n, nl == t ? 0 : (int)(one - t)); memcpy(o.s[o.n], t, n); o.s[o.n][n] = 0; t += n; if (*t == '\n') t++;
     }
 }
 
@@ -203,7 +173,7 @@ static void picture(short code, const char* name, float x, float y, float size, 
     if (shown < 1)
     {
         const P2 q[4] = { { x, y }, { x + size, y }, { x + size, y + size }, { x, y + size } }; const DWORD top = shade(mix(kPlate, kHue[s.tab], .42f), a * (1 - shown)), low = shade(mix(kPlate, kHue[s.tab], .20f), a * (1 - shown)); flat(q[0], q[1], q[2], q[3], top, top, low, low);
-        while (*name && !((BYTE)*name > 127 || isalnum((BYTE)*name))) name++; const char c[2] = { *name, 0 }; if (*name) text(SEMI, size * .56f, x + size * .5f - width(SEMI, size * .56f, c) * .5f, y + size * .70f, c, kPale[s.tab], .8f * a * (1 - shown), 0);
+        while (*name && !((BYTE)*name > 127 || isalnum((BYTE)*name))) name++; char c[8] = ""; const char* one = name; letters::next(one); memcpy(c, name, one - name); if (*name) text(SEMI, size * .56f, x + size * .5f - width(SEMI, size * .56f, c) * .5f, y + size * .70f, c, kPale[s.tab], .8f * a * (1 - shown), 0);
     }
     if (shown > 0 && room())
     {
@@ -484,7 +454,7 @@ static void draw(const Frame&)                                                  
     if (!drawn) return;
     dev->SetRenderState(D3DRS_ZENABLE, FALSE); dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE); dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE); dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE); dev->SetRenderState(D3DRS_HALFPIXELOFFSET, TRUE);
     dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE); dev->SetRenderState(D3DRS_HIGHPRECISIONBLENDENABLE, TRUE); dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA); dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA); dev->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
-    dev->SetVertexDeclaration(decl); stream.bind(0); dev->SetVertexShader(vs); dev->SetPixelShader(ps); dev->SetTexture(0, atlas); dev->SetTexture(1, sheet);
+    dev->SetVertexDeclaration(decl); stream.bind(0); dev->SetVertexShader(vs); dev->SetPixelShader(ps); dev->SetTexture(0, atlas); dev->SetTexture(1, sheet); letters::bind(2, letters::signs);
     for (int i = 0; i < 2; i++)
     {
         dev->SetSamplerState(i, D3DSAMP_MINFILTER, D3DTEXF_LINEAR); dev->SetSamplerState(i, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR); dev->SetSamplerState(i, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
@@ -499,6 +469,6 @@ static void draw(const Frame&)                                                  
     }
 #endif
     dev->DrawPrimitive(D3DPT_QUADLIST, 0, drawn / 4);
-    dev->SetRenderState(D3DRS_HALFPIXELOFFSET, FALSE); dev->SetTexture(0, NULL); dev->SetTexture(1, NULL); dev->SetStreamSource(0, NULL, 0, 0); dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    dev->SetRenderState(D3DRS_HALFPIXELOFFSET, FALSE); dev->SetTexture(0, NULL); dev->SetTexture(1, NULL); dev->SetTexture(2, NULL); dev->SetStreamSource(0, NULL, 0, 0); dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
 }
 }
