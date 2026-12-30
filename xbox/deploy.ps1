@@ -9,7 +9,7 @@ function Ask($t) { $z = [Text.Encoding]::ASCII.GetBytes("$t`r`n"); $s.Write($z, 
 function Take($n) { $buf = New-Object byte[] $n; $g = 0; while ($g -lt $n) { $k = $s.Read($buf, $g, $n - $g); if ($k -le 0) { throw 'connection dropped' }; $g += $k }; , $buf }
 $sha = [Security.Cryptography.SHA256]::Create(); [void](Line)
 [void](Ask "mkdir name=`"$Folder`""); [void](Ask "mkdir name=`"$Folder\media`""); [void](Ask "mkdir name=`"$Folder\media\fonts`"")          # already existing is fine
-$files = @((Join-Path $out 'jupiter.xex')) + (Get-ChildItem (Join-Path $out 'media') -File -Recurse | ForEach-Object FullName)
+$files = @((Join-Path $out 'jupiter.xex'), (Join-Path $out 'presence.xex')) + (Get-ChildItem (Join-Path $out 'media') -File -Recurse | ForEach-Object FullName)
 if ($Only) { $files = @($files + (Join-Path $out 'bench.xex') + (Join-Path $out 'shots.xex') | Where-Object { (Split-Path $_ -Leaf) -in $Only -and (Test-Path $_) }); foreach ($n in $Only) { if ($n -notin ($files | Split-Path -Leaf)) { throw "$n is not in the build" } } }
 foreach ($f in $files) {
   $d = [IO.File]::ReadAllBytes($f); $t = $Folder + $f.Substring($out.Length)

@@ -36,6 +36,7 @@ static const Tab* tabs[WORLDS];
 struct Dialog { volatile LONG open, answer, serial; char text[256], yes[24], no[24]; bool hold, careful; }; static Dialog dialog;   // hud draws it and sets answer: 1 yes, 2 no. careful = the safe answer is chosen at first
 struct Work { volatile LONG on, cancel; char text[96]; float part; }; static Work work;  // progress line; part < 0 = unknown length
 struct Toast { volatile LONG serial; char text[128]; }; static Toast toastLine;
+static void (*onStart)(const char* name);                                               // another program is about to start; NULL: it did not after all
 static void (*onLeave)(); static void leave() { if (onLeave) onLeave(); }                // called by whatever is about to start another program or switch off: servers and players shut down here
 static volatile LONG leaving;                                                           // set while the console is taking over: the interface steps back
 

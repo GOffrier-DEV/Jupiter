@@ -1,5 +1,5 @@
 // The System tab: temperatures, fan, storage, network, Jupiter's settings, the console's settings, information and the way out.
-// Test flags: TEST_DUMP=4 prints every page; TEST_SYSTEM=1 checks settings.ini in testdata, measures the first device and, once, restarts Jupiter; TEST_SETTINGS=<nine digits> forces the settings (settings.h).
+// Test flags: TEST_DUMP=4 prints every page; TEST_SYSTEM=1 checks settings.ini in testdata, measures the first device and, once, restarts Jupiter; TEST_SETTINGS=<fourteen digits> forces the settings (settings.h).
 #pragma once
 #include "xmp.h"
 #pragma comment(lib, "xmp.lib")
@@ -11,8 +11,8 @@
 namespace tab_system
 {
 using namespace shell;
-enum { ROOT, HEAT, FAN, STORAGE, NETWORK, OWN, CONSOLE, INFO, LEAVE, DEVICE, TEST };
-enum { OFF = 100, RESTART, AGAIN, STOCK, TO_SETTINGS, TO_FAMILY, TO_NETWORK, MANAGE, MAC, DEFAULTS, OPTION = 200 };
+enum { ROOT, HEAT, FAN, STORAGE, NETWORK, OWN, CONSOLE, INFO, LEAVE, DEVICE, TEST, DISCORD };
+enum { OFF = 100, RESTART, AGAIN, STOCK, TO_SETTINGS, TO_FAMILY, TO_NETWORK, MANAGE, MAC, DEFAULTS, D_LINK, D_UNLINK, D_CANCEL, D_ON, D_MUSIC, D_FILMS, D_GAMES, D_COVERS, OPTION = 200 };
 static bool showMac, wantTest; static DWORD spaceSeen;
 
 static const char* freeText()
@@ -29,7 +29,7 @@ static void fillRoot(Page& p)
     if (console::heatKnown) sprintf_s(s, "CPU %d\xB0, GPU %d\xB0", console::degrees(console::heat[console::CPU]), console::degrees(console::heat[console::GPU])); open(p, "Temperatures", HEAT, s);
     open(p, "Fan speed", FAN, "Set by the console"); open(p, "Storage", STORAGE, freeText());
     net::Status n; const DWORD l = net::link(); open(p, "Network", NETWORK, !(l & XNET_ETHERNET_LINK_ACTIVE) ? "Not connected" : net::status(n) && n.address ? net::dotted(n.address) : net::linkText(l));
-    open(p, "Dashboard settings", OWN, "Sound, horror, shake"); open(p, "Console settings", CONSOLE, "Display, clock, family");
+    open(p, "Discord", DISCORD, !settings::now.discord ? "Off" : presence::shared && presence::shared->status == PRESENCE_ONLINE ? "Connected" : "On"); open(p, "Dashboard settings", OWN, "Sound, horror, shake"); open(p, "Console settings", CONSOLE, "Display, clock, family");
     const console::Version* k = console::kernel(); s[0] = 0; if (k) sprintf_s(s, "Kernel %u", k->build); open(p, "System information", INFO, s); open(p, "Turn off", LEAVE, "Turn off or restart");
 }
 static void fillHeat(Page& p)
@@ -92,6 +92,22 @@ static void fillOwn(Page& p)
     for (int i = 0; i < OPTIONS; i++) { const int v = settings::now.*kOption[i].at; Row* r = kOption[i].text ? p.add(kOption[i].name, "%s", kOption[i].text[v]) : p.add(kOption[i].name, v ? "%d of 10" : "Off", v); r->id = OPTION + i; if (kOption[i].text == kOff) r->flags = (WORD)(TOGGLE | (v ? ON : 0)); }
     p.add("Restore defaults")->id = DEFAULTS;
 }
+static void fillDiscord(Page& p)
+{
+    strcpy_s(p.title, "Discord"); strcpy_s(p.a, "Select"); const settings::Values& v = settings::now; const PresenceShared* s = presence::shared;
+    Row* r = p.add("Show what I do", v.discord ? "On" : "Off"); r->id = D_ON; r->flags = (WORD)(TOGGLE | (v.discord ? ON : 0)); if (!v.discord) { p.add("Your Discord profile shows the game, film or song", "")->flags = DIM; return; }
+    if (!s) { p.add("Not available", "%s", presence::problem)->flags = DIM; return; } char t[128]; WCHAR w[128]; const long now = s->status;
+#define UTF(from) (MultiByteToWideChar(CP_UTF8, 0, from, -1, w, 128) ? (sys::narrow(t, sizeof t, w), t) : "")
+    if (now == PRESENCE_CODE) { p.add("1. Open on a phone or PC", "discord.com/activate"); p.add("2. Enter this code", "%.4s %s", s->code, strlen(s->code) > 4 ? s->code + 4 : ""); p.add("Cancel", "Waiting for you")->id = D_CANCEL; return; }
+    if (now == PRESENCE_ASKING) { p.add("Link account", "Asking Discord for a code"); return; }
+    if (now == PRESENCE_UNLINKED || now == PRESENCE_OFF && !s->account[0]) { p.add("Link account", "%s", s->problem[0] ? s->problem : "With a code, no password")->id = D_LINK; return; }
+    p.add("Account", "%s", UTF(s->account)); p.add("Connection", "%s", now == PRESENCE_ONLINE ? "Connected" : now == PRESENCE_WAITING ? s->problem : "Connecting"); if (now == PRESENCE_ONLINE) p.add("Shown now", "%s", s->shown[0] ? UTF(s->shown) : "Nothing");
+#undef UTF
+    static const struct { const char* name; int settings::Values::*at; DWORD id; } kShow[] = { { "Games", &settings::Values::discordGames, D_GAMES }, { "Films", &settings::Values::discordFilms, D_FILMS }, { "Music", &settings::Values::discordMusic, D_MUSIC } };
+    p.add("What to show")->flags = HEADER; for (int i = 0; i < 3; i++) { r = p.add(kShow[i].name, v.*kShow[i].at ? "On" : "Off"); r->id = kShow[i].id; r->flags = (WORD)(TOGGLE | (v.*kShow[i].at ? ON : 0)); }
+    if (v.discordMusic) { r = p.add("Album covers, looked up at Apple", v.discordCovers ? "On" : "Off"); r->id = D_COVERS; r->flags = (WORD)(TOGGLE | (v.discordCovers ? ON : 0)); }
+    p.add("Unlink account")->id = D_UNLINK;
+}
 static void store() { if (!settings::save()) toast("The settings could not be saved"); }
 
 // ---- the console's settings: shown here, changed in the stock dashboard
@@ -124,7 +140,7 @@ static void fill(Page& p)
     switch (p.kind)
     {
     case ROOT: fillRoot(p); break; case HEAT: fillHeat(p); break; case FAN: fillFan(p); break; case STORAGE: fillStorage(p); break; case NETWORK: fillNetwork(p); break; case OWN: fillOwn(p); break;
-    case CONSOLE: fillConsole(p); break; case INFO: fillInfo(p); break; case LEAVE: fillLeave(p); break; case DEVICE: fillDevice(p); break; case TEST: fillTest(p); break; default: p.state = FAILED; strcpy_s(p.note, "Not available");
+    case CONSOLE: fillConsole(p); break; case INFO: fillInfo(p); break; case LEAVE: fillLeave(p); break; case DEVICE: fillDevice(p); break; case TEST: fillTest(p); break; case DISCORD: fillDiscord(p); break; default: p.state = FAILED; strcpy_s(p.note, "Not available");
     }
 }
 static void opening(const Page&, int, char*) { wantTest = true; }                         // the test runs when its page opens, not every time it is drawn again
@@ -141,7 +157,10 @@ static Result act(const Page& p, int row, WORD button)
     if (!a) return STAY;
     switch (id)
     {
-    case DEFAULTS: if (ask("Set every dashboard setting back to its default?", "Restore")) { settings::now = settings::kDefault; store(); return REFRESH; } return STAY;
+    case D_ON: settings::now.discord ^= 1; store(); presence::apply(); return REFRESH; case D_COVERS: settings::now.discordCovers ^= 1; store(); presence::apply(); return REFRESH; case D_MUSIC: settings::now.discordMusic ^= 1; store(); presence::apply(); return REFRESH; case D_FILMS: settings::now.discordFilms ^= 1; store(); presence::apply(); return REFRESH; case D_GAMES: settings::now.discordGames ^= 1; store(); presence::apply(); return REFRESH;
+    case D_LINK: case D_CANCEL: if (presence::shared) presence::shared->order = id == D_LINK ? PRESENCE_LINK : PRESENCE_CANCEL; return REFRESH;
+    case D_UNLINK: if (presence::shared && ask("Unlink your Discord account from this console?", "Unlink")) presence::shared->order = PRESENCE_UNLINK; return REFRESH;
+    case DEFAULTS: if (ask("Set every dashboard setting back to its default?", "Restore")) { settings::now = settings::kDefault; store(); presence::apply(); return REFRESH; } return STAY;
     case MAC: showMac = !showMac; return REFRESH;
     case MANAGE:
     {
@@ -166,7 +185,7 @@ static DWORD stamp()                                                            
 #endif
     console::readHeat(); XMP_STATE m = XMP_STATE_IDLE; settings::music = XMPGetStatus(&m) == ERROR_SUCCESS && m == XMP_STATE_PLAYING; storage::resume();
     DWORD h = 2166136261u; for (int i = 0; i < console::SENSORS; i++) h = (h ^ (console::heatKnown ? console::degrees(console::heat[i]) : 0)) * 16777619u; SYSTEMTIME t; GetLocalTime(&t);
-    h = (h ^ net::link()) * 16777619u; h = (h ^ (DWORD)net::live()) * 16777619u; h = (h ^ t.wMinute) * 16777619u; h = (h ^ storage::serial) * 16777619u; if (storage::running) h ^= GetTickCount() / 2000; return h;
+    h = (h ^ net::link()) * 16777619u; h = (h ^ (DWORD)net::live()) * 16777619u; h = (h ^ t.wMinute) * 16777619u; h = (h ^ storage::serial) * 16777619u; if (presence::shared) h = (h ^ presence::shared->change) * 16777619u; if (storage::running) h ^= GetTickCount() / 2000; return h;
 }
 
 #ifdef TEST_SYSTEM

@@ -8,16 +8,18 @@ struct Values
     int volume;                                                                         // 0..10
     int duck, horror, blur, fahrenheit, timing;                                         // 0 or 1: quieter under the user's music, the rare events, jump motion blur, degrees F, timing bar
     int shake, dust;                                                                    // 0 off, 1 low, 2 normal: camera shake, dust in the light and lens streaks
+    int discord, discordMusic, discordFilms, discordGames, discordCovers;                          // 0 or 1: show on Discord at all, and what of it
     int tab;                                                                            // world shown at the start
 };
-static const Values kDefault = { 10, 1, 1, 1, 0, 0, 2, 2, 0 };
+static const Values kDefault = { 10, 1, 1, 1, 0, 0, 2, 2, 0, 1, 1, 1, 0, 0 };
 static Values now = kDefault;
 static const DWORD kNoFile = 0xffffffff;                                              // GetFileAttributes: not there
 static volatile LONG music;                                                             // 1 while the user's own music plays (set about once a second by tab_system)
 
 static const struct { const char* key; int Values::*at; int low, high; } kKeys[] = {
     { "volume", &Values::volume, 0, 10 }, { "duck", &Values::duck, 0, 1 }, { "horror", &Values::horror, 0, 1 }, { "blur", &Values::blur, 0, 1 }, { "fahrenheit", &Values::fahrenheit, 0, 1 },
-    { "timing", &Values::timing, 0, 1 }, { "shake", &Values::shake, 0, 2 }, { "dust", &Values::dust, 0, 2 }, { "tab", &Values::tab, 0, 4 } };
+    { "timing", &Values::timing, 0, 1 }, { "shake", &Values::shake, 0, 2 }, { "dust", &Values::dust, 0, 2 }, { "tab", &Values::tab, 0, 4 },
+    { "discord", &Values::discord, 0, 1 }, { "discord_music", &Values::discordMusic, 0, 1 }, { "discord_films", &Values::discordFilms, 0, 1 }, { "discord_games", &Values::discordGames, 0, 1 }, { "discord_covers", &Values::discordCovers, 0, 1 } };
 enum { KEYS = sizeof kKeys / sizeof *kKeys };
 
 // what the scene and the sound multiply with
@@ -47,8 +49,8 @@ static bool read(const char* path, Values& v)                                   
 static void load()
 {
     Values a = kDefault, b = kDefault; if (read(SETTINGS_DIR "settings.ini", a)) now = a; else if (read(SETTINGS_DIR "settings.tmp", b)) now = b; else now = a;
-#ifdef TEST_SETTINGS                                                                     // one digit for each value in kKeys order, for example 500100003
-    { int d = TEST_SETTINGS; for (int i = KEYS; i-- > 0; d /= 10) now.*kKeys[i].at = d % 10; }
+#ifdef TEST_SETTINGS                                                                     // one digit for each value in kKeys order, for example 50010000301110
+    { __int64 d = TEST_SETTINGS; for (int i = KEYS; i-- > 0; d /= 10) now.*kKeys[i].at = (int)(d % 10); }
 #endif
 }
 static bool save()

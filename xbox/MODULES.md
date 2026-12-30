@@ -31,6 +31,13 @@ One translation unit: `src/main.cpp` includes every module header. Each module i
 ## Plugins
 `src/plugins.h` loads them, `sdk/jupiter_plugin.h` is what they are written against. That interface only grows: new functions go to the end of `JupiterHost`, new fields to the end of a struct, and `JUPITER_API` goes up. Test: send `sdk/examples/Hello`, `sdk/examples/TextViewer` and `tests/BadPlugin` with `sdk/build-plugin.ps1`, run `tests/console.ps1 -Name pt -Define TEST_PLUGINS,TEST_TAB=1,TEST_PAD=W -Until 'PLUGINS done'`, and delete BadPlugin from the console again.
 
+## Discord
+`src/presence.h` loads `presence.xex` (sources in `../presence`) and tells it once a second what goes on, through `PresenceShared` in `presence/presence.h`. The module is a system module: it outlives every change of program, and a changed one is used only after a restart of the console. Raise `PRESENCE_VERSION` with every change of the shared structs. When Jupiter's beat stops, the module looks at the running title itself.
+- `XexLoadImage` refuses a system module to a thread of the program (C0000022). A system thread does it.
+- A system module cannot export functions without Microsoft's own tools, so Jupiter calls its entry point with `PRESENCE_CALL`. The entry point is at +0x3C of the kernel's entry for the module, checked on 17559.
+- Discord doesn't check whether a picture exists. `lookup()` does.
+- Tests: `presence/test.sh check` on a PC against the real servers, `TEST_DISCORD=1` on the console.
+
 ## Music
 `media_music.h` is the player the pages talk to. It uses the console's own (XMP) for lists of MP3 and WMA, and `media_decoded.h` as soon as a plugin's format is in the list. Tests: `TEST_DECODE` with `tests/decode.mjs` (is the sound right), `TEST_PLAYER` with six short songs in `testdata\music` (the controls).
 

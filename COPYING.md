@@ -19,11 +19,12 @@ libraries themselves.
 | [FriBidi](https://github.com/fribidi/fribidi) 1.0.18, only in the FFmpeg plugin | same | [LGPL-2.1-or-later](licenses/FriBidi.txt) |
 | [HarfBuzz](https://github.com/harfbuzz/harfbuzz) 15.2.0, only in the FFmpeg plugin | same | [MIT, the old style](licenses/HarfBuzz.txt) |
 | [libunibreak](https://github.com/adah1972/libunibreak) 8.0.1, only in the FFmpeg plugin | same | [zlib](licenses/libunibreak.txt) |
+| [BearSSL](https://bearssl.org) at commit 7bea48e, only in `presence.xex` | fetched by `presence/fetch.mjs`, unchanged | [MIT](licenses/BearSSL.txt) |
 | [Oxanium](https://github.com/sevmeyer/oxanium) font | `xbox/media/hud.bin`, `examples/shared/fonts.css` | [SIL OFL 1.1](licenses/Oxanium-OFL.txt) |
 | Saira Condensed font | `examples/shared/fonts.css` | [SIL OFL 1.1](licenses/SairaCondensed-OFL.txt) |
 | [Noto](https://github.com/notofonts) fonts: Sans 2.015, Arabic 2.013, Hebrew 3.001, Thai 2.002, Devanagari 2.007, CJK 2.004 | `xbox/media/fonts`, unchanged, for letters Oxanium doesn't have | SIL OFL 1.1, the `*-OFL.txt` beside each font |
 | [stb_truetype](https://github.com/nothings/stb) 1.28 by Sean Barrett | `xbox/src/stb_truetype.h`, altered: it reads the font file in pieces | Public domain or MIT |
 | NASA's Extravehicular Mobility Unit model | `examples/shared/suit.js`, and the suits in `xbox/media/debris_mesh.bin` and `event_crew.bin` | Public domain |
-| Xbox, Xbox 360 and XNA logos, icons of the Xbox 360 dashboard | `xbox/media/logo_*.png` | Trademarks and artwork of Microsoft, not covered by this licence |
+| Xbox, Xbox 360 and XNA logos, icons of the Xbox 360 dashboard | `xbox/media/logo_*.png`, `assets/discord` | Trademarks and artwork of Microsoft, not covered by this licence |
 
 Jupiter is not made or endorsed by Microsoft.

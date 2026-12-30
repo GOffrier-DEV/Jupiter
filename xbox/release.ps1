@@ -3,7 +3,7 @@ param([Parameter(Mandatory)][string]$Version)
 $ErrorActionPreference = 'Stop'; $root = Split-Path $PSScriptRoot; $out = Join-Path $PSScriptRoot 'build\release'; $pack = Join-Path $out 'pack\Jupiter'; $zip = Join-Path $PSScriptRoot "build\Jupiter-$Version.zip"
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }; if (Test-Path $zip) { Remove-Item -Force $zip }
 & (Join-Path $PSScriptRoot 'build.ps1') -Out $out | Out-Null
-New-Item -ItemType Directory -Force $pack | Out-Null; Copy-Item (Join-Path $out 'jupiter.xex') $pack; Copy-Item -Recurse (Join-Path $PSScriptRoot 'media') $pack
+New-Item -ItemType Directory -Force $pack | Out-Null; & (Join-Path $root 'presence\build.ps1') -Out $out | Out-Null; Copy-Item (Join-Path $out 'jupiter.xex'), (Join-Path $out 'presence.xex') $pack; Copy-Item -Recurse (Join-Path $PSScriptRoot 'media') $pack
 Copy-Item (Join-Path $root 'LICENSE'), (Join-Path $root 'COPYING.md') $pack; Copy-Item -Recurse (Join-Path $root 'licenses') $pack
 $ff = Join-Path $root 'plugins\ffmpeg\build\pack\FFmpeg\build\FFmpeg'; if (Test-Path (Join-Path $ff 'FFmpeg.xex')) { New-Item -ItemType Directory -Force (Join-Path $pack 'plugins') | Out-Null; Copy-Item -Recurse $ff (Join-Path $pack 'plugins') } else { Write-Warning 'without the FFmpeg plugin: run plugins\ffmpeg\build.ps1 first' }
 # not Compress-Archive: it writes names with backslashes, which other systems unpack wrongly

@@ -44,14 +44,14 @@ static const char* disk(const char* device, char* out, int cap)
     char f[260]; strcpy_s(f, device); char* s = strrchr(f, '\\'); if (!s) { *out = 0; return out; } *s = 0; mount("jgvx:", f); _snprintf_s(out, cap, _TRUNCATE, "jgvx:\\%s", s + 1); return out;
 }
 
-static void cannot(const char* what, const char* why) { shell::toast("Can't start: %.60s %s", what, why); }
+static void cannot(const char* what, const char* why) { if (shell::onStart) shell::onStart(NULL); shell::toast("Can't start: %.60s %s", what, why); }
 static shell::Result startXex(const char* path, const char* name = NULL)                 // name = what to call it when it does not start; otherwise the file, or for a default.xex its folder
 {
     char d[260], folder[260], w[280], n[64]; const char* p = strrchr(path, '\\'); strncpy_s(n, p ? p + 1 : path, _TRUNCATE); if (p && (!_stricmp(n, "default.xex") || !_stricmp(n, "default.xbe"))) { const char* q = p; while (q > path && q[-1] != '\\' && q[-1] != ':') q--; if (q < p) strncpy_s(n, q, min((size_t)(p - q), sizeof n - 1)); } if (!name) name = n;
     if (!devicePath(path, d, sizeof d)) { cannot(name, "is on an unknown drive"); return shell::STAY; }
     HANDLE h = CreateFileA(disk(d, w, sizeof w), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL); if (h == INVALID_HANDLE_VALUE) { const DWORD e = GetLastError(); cannot(name, e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? "is gone" : "can't be read"); return shell::STAY; }
     DWORD magic = 0, got = 0; ReadFile(h, &magic, 4, &got, NULL); CloseHandle(h); if (got != 4 || (magic != 'XEX2' && magic != 'XBEH')) { cannot(name, "isn't a program"); return shell::STAY; }
-    strcpy_s(folder, d); *strrchr(folder, '\\') = 0; sys::logf("START %s\n", d); shell::leave(); if (!XamLoaderLaunchTitleEx || !XamLoaderLaunchTitleEx(d, folder, NULL, XLAUNCH_FLAG_CLEAR_LAUNCH_DATA)) { cannot(name, "was refused by the console"); return shell::STAY; }
+    strcpy_s(folder, d); *strrchr(folder, '\\') = 0; sys::logf("START %s\n", d); if (shell::onStart) shell::onStart(name); shell::leave(); if (!XamLoaderLaunchTitleEx || !XamLoaderLaunchTitleEx(d, folder, NULL, XLAUNCH_FLAG_CLEAR_LAUNCH_DATA)) { cannot(name, "was refused by the console"); return shell::STAY; }
     return shell::AWAY;
 }
 static const char* whyNot(DWORD e)
@@ -60,10 +60,10 @@ static const char* whyNot(DWORD e)
 }
 static shell::Result startPackage(const void* content, const char* image, const char* name)   // what the stock dashboard does for every kind of package
 {
-    shell::leave(); const DWORD e = XamContentLaunchImageInternalEx ? XamContentLaunchImageInternalEx(content, image, 0) : ERROR_NOT_SUPPORTED; if (!e) return shell::AWAY; char t[32]; sprintf_s(t, "gave error %u", e); const char* w = whyNot(e); cannot(name, w ? w : t); return shell::STAY;
+    if (shell::onStart) shell::onStart(name); shell::leave(); const DWORD e = XamContentLaunchImageInternalEx ? XamContentLaunchImageInternalEx(content, image, 0) : ERROR_NOT_SUPPORTED; if (!e) return shell::AWAY; char t[32]; sprintf_s(t, "gave error %u", e); const char* w = whyNot(e); cannot(name, w ? w : t); return shell::STAY;
 }
 static shell::Result startDisc()
 {
-    shell::leave(); if (!XamLoaderLaunchTitleEx || !XamLoaderLaunchTitleEx(NULL, NULL, NULL, 2)) { cannot("the disc", "was refused by the console"); return shell::STAY; } return shell::AWAY;   // 2 = what is in the tray
+    if (shell::onStart) shell::onStart(""); shell::leave(); if (!XamLoaderLaunchTitleEx || !XamLoaderLaunchTitleEx(NULL, NULL, NULL, 2)) { cannot("the disc", "was refused by the console"); return shell::STAY; } return shell::AWAY;   // 2 = what is in the tray
 }
 }

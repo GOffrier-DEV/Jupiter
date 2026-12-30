@@ -65,6 +65,7 @@ static Assets assets;
 #include "tab_homebrew.h"
 #include "tab_media.h"
 #include "tab_profile.h"
+#include "presence.h"
 #include "tab_system.h"
 #include "hud.h"
 #include "sound.h"
@@ -228,6 +229,7 @@ void __cdecl main()
     LOAD(sound);
 #endif
     if (sound::on) media_decoded::engine = sound::engine;
+    presence::begin();
     static Director d; d.init(); d.tab = settings::now.tab;
 #ifdef TEST_TAB                                                                        // test builds only: tests/xenia.ps1
     d.tab = TEST_TAB;
@@ -279,7 +281,7 @@ void __cdecl main()
         if (frame > 60 && (dropped || gpuMs > 15.5f)) { char s[96]; sprintf_s(s, "SLOW %.2f ms %s to %d flight %.3f kind %d break %.2f\n", gpuMs, dropped ? "DROP" : "", d.tab, d.fl.on ? d.fl.t : -1.0f, d.fl.kind, ships::breakup().ship >= 0 ? ships::breakup().t : -1.0f); OutputDebugStringA(s); }
 #endif
 
-        static Frame f; fillFrame(f, d, dt, hit, frame); f.held = b; f.lx = lx; f.ly = ly; f.lt = lt; f.rt = rt; shell::pump();                                // update() never calls the GPU except to fill a Stream
+        static Frame f; fillFrame(f, d, dt, hit, frame); f.held = b; f.lx = lx; f.ly = ly; f.lt = lt; f.rt = rt; presence::page = d.tab; shell::pump();                                // update() never calls the GPU except to fill a Stream
         if (film_trial::on) film_trial::gpuBegin(); media::update(f); letters::step(); if (leaveAsked) { media::leave(); InterlockedExchange(&leaveAsked, 0); }
         // In a film nothing may clear, draw or resolve between Swap and media::update: the first drawing after Swap makes the GPU wait for the screen, and a player that decodes on the GPU needs just that time
         if (full || media::fullscreen()) { sound::update(f); media::draw(f); dev->InsertFence(); /* hands all of it to the GPU now, not after the wait below */ } else {   // full: the button that closed a film must not reach the interface as well
