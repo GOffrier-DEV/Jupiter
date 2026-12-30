@@ -48,6 +48,30 @@ The FTP server is off until you turn it on. Jupiter makes up its password the fi
 - Without a plugin, music means MP3 and WMA. The [FFmpeg plugin](plugins/ffmpeg/README.md) adds over 200 decoders, from FLAC and AAC to Vorbis and Opus.
 - Not tested yet: signing out, sending messages, the avatar editor, USB drives, deleting games, and the power options.
 
+## How fast the film engine is
+
+The table shows how many frames per second the FFmpeg plugin can decode at 1920 x 1080. A film needs 24 to 60, so anything above that is reserve. For comparison it also shows [Digiex/FFmpeg-xenon](https://github.com/Digiex/FFmpeg-xenon), another version of FFmpeg for the Xbox 360.
+
+| Video format | Jupiter (frames per second) | Digiex (frames per second) | Difference |
+|---|---|---|---|
+| H.264 | 94.9 | 29.8 | Jupiter 3.2 times faster |
+| VC-1 | 122.6 | 48.9 | Jupiter 2.5 times faster |
+| WMV 9 | 123.2 | 50.4 | Jupiter 2.4 times faster |
+| WMV 8 | 38.6 | 21.1 | Jupiter 1.8 times faster |
+| WMV 7 | 40.2 | 31.8 | Jupiter 1.3 times faster |
+| MPEG-2 | 178.5 | 76.9 | Jupiter 2.3 times faster |
+| MPEG-2, interlaced | 172.2 | 48.2 | Jupiter 3.6 times faster |
+| MPEG-1 | 173.6 | 60.6 | Jupiter 2.9 times faster |
+| H.264, interlaced (MBAFF) | not supported at this size | 24.3 | only Digiex |
+
+Digiex also decodes HEVC, VP8, VP9, MPEG-4 (DivX, Xvid) and a few older formats. Jupiter's film engine doesn't have these yet.
+
+- **The test is an easy one.** It decodes a short computer-made clip at about 6 Mbit/s and doesn't show it on screen. Real films are harder: an H.264 film clip at 33 Mbit/s decodes at 65.4 frames per second.
+- **The comparison is not exact.** Digiex's numbers are the ones it publishes; we didn't measure them ourselves. Its clips were made the same way, but they aren't the same files.
+- **Jupiter uses the graphics chip** for H.264, VC-1 and WMV 9. Digiex uses only the processor.
+
+[All results and how they were measured](https://github.com/GOffrier-DEV/FFmpeg/blob/xenon/XENON.md#how-fast)
+
 ## Build
 
 You need Windows, the Xbox 360 SDK (21256) with `XEDK` set, and nothing else for the program itself:
