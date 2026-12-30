@@ -35,7 +35,7 @@ void expand(float i:INDEX)
   float slice=h1.y,coded=h2.y; float4 ls,ts,s0v,s1v; asm{ vfetch_full ls,il,vfM,DataFormat=FMT_16_16,NumFormat=integer,Stride=16,Offset=1,PrefetchCount=1 }; asm{ vfetch_full ts,it,vfM,DataFormat=FMT_16_16,NumFormat=integer,Stride=16,Offset=1,PrefetchCount=1 };
   float is=slice*724; asm{ vfetch_full s0v.wzyx,is,vfS,DataFormat=FMT_8_8_8_8,NumFormat=integer,Signed=true,Stride=1,PrefetchCount=2
     vfetch_mini s1v.wzyx,DataFormat=FMT_8_8_8_8,NumFormat=integer,Signed=true,Offset=1 }; // type, filter, alpha, beta | chroma QP offsets
-  float y=floor(i*Size.y+.00001), x=i-y*Size.x, intra=h0.x>0, on=s0v.y!=1, t8=frac(h0.y*.5)>=.5;
+  float y=floor(i*Size.y+.001), x=i-y*Size.x, intra=h0.x>0, on=s0v.y!=1, t8=frac(h0.y*.5)>=.5;
   float left=on*(x>0)*(s0v.y<2||ls.y==slice)*((intra>0||ln.x>0)?4:1), top=on*(y>0)*(s0v.y<2||ts.y==slice)*((intra>0||tn.x>0)?(Size.z>0?3:4):1), inner=on*(intra>0?3:1);
 #if BITS==8
   float3 Q={h0.z,ln.z,tn.z}; float3 C[2]; { float3 c=clamp(Q+s1v.x,0,51); C[0]=float3(Qpc[c.x].x,Qpc[c.y].x,Qpc[c.z].x); c=clamp(Q+s1v.y,0,51); C[1]=float3(Qpc[c.x].x,Qpc[c.y].x,Qpc[c.z].x); }

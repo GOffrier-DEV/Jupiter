@@ -10,7 +10,8 @@
 #include "internal.h"
 #include "jxh264.h"
 #include "jx_wmv_pipe.h"
-extern int jx_wmv_jobs_now;
+#include "jx_h264_vmx.h"
+extern int jx_wmv_jobs_now; extern int JX_front_only;      /* h264_slice.c. 0: FFmpeg's own H.264 with samples in memory, for pictures that the GPU library cannot hold. Set for the whole film before its threads start */
 #include "handle.h"
 #include "xenon_av.h"
 #include "../xenon/xenon.h"
@@ -30,11 +31,12 @@ int jx_kind_of(enum AVCodecID id)
     switch (id) { case AV_CODEC_ID_MPEG1VIDEO: case AV_CODEC_ID_MPEG2VIDEO: return JX_MPEG2; case AV_CODEC_ID_WMV1: case AV_CODEC_ID_WMV2: return JX_WMV12; case AV_CODEC_ID_WMV3: case AV_CODEC_ID_VC1: return JX_VC1; case AV_CODEC_ID_H264: return JX_H264; default: return JX_OTHER; }
 }
 /* ---- pictures of the CPU decoders: one piece of physical memory: luma in rows of a multiple of 128 bytes, below it Cb and Cr side by side in rows of the same length. The GPU reads two rows as one texture row */
+#define JX_MOST_SIDE 4096      /* of the CPU decoders' pictures. Two rows are one texture row, and a texture has at most 8192 samples; the loop filter of wmv/vmx.cpp takes 260 macroblocks. Below that only memory decides */
 static void gone(void *o, uint8_t *p) { (void)o; jx_os_give(p); }
 static int picture(AVCodecContext *c, AVFrame *f, int flags)
 {
-    const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(f->format); const int ys = FFALIGN(f->width, 128), h = FFALIGN(f->height, 32); int ch, all; unsigned char *p; (void)flags;
-    if (!d || d->log2_chroma_w != 1 || d->comp[0].depth != 8 || d->nb_components != 3) return refuse(c, AVERROR_PATCHWELCOME, name(jx_kind_of(c->codec_id)), "only 8 bit, 4:2:0 and 4:2:2"); if (c->width > 1920 || c->height > 1088) return refuse(c, AVERROR_PATCHWELCOME, name(jx_kind_of(c->codec_id)), "picture too big");
+    const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(f->format); const int h = FFALIGN(f->height, 32); int ys = FFALIGN(f->width, 128), ch, all; if (jx_h264_vmx & 64 && c->codec_id == AV_CODEC_ID_H264 && !(ys & 128)) ys += 128; unsigned char *p; (void)flags;
+    if (!d || d->log2_chroma_w != 1 || d->comp[0].depth != 8 || d->nb_components != 3) return refuse(c, AVERROR_PATCHWELCOME, name(jx_kind_of(c->codec_id)), "only 8 bit, 4:2:0 and 4:2:2"); if (c->width > JX_MOST_SIDE || c->height > JX_MOST_SIDE) return refuse(c, AVERROR_PATCHWELCOME, name(jx_kind_of(c->codec_id)), "larger than 4096x4096");
     atomic_store(&pooled, 1); ch = h >> d->log2_chroma_h; all = FFALIGN(ys * (h + ch), 65536); if (!(p = jx_os_take(all))) { av_log(c, AV_LOG_ERROR, "%s: no memory for a picture of the CPU: %d KB of physical memory, %u MB free, or all 40 pieces taken\n", name(jx_kind_of(c->codec_id)), all >> 10, jx_vc1_room()); return AVERROR(ENOMEM); } if (!(f->buf[0] = av_buffer_create(p, all, gone, NULL, 0))) { jx_os_give(p); return AVERROR(ENOMEM); }
     f->data[0] = p; f->data[1] = p + ys * h; f->data[2] = f->data[1] + ys / 2; f->linesize[0] = f->linesize[1] = f->linesize[2] = ys; f->extended_data = f->data; return 0;
 }
@@ -70,6 +72,7 @@ static int on_gpu(AVCodecContext *c)
     AVXenonDeviceContext *d = ((AVHWDeviceContext *)c->hw_device_ctx->data)->hwctx; const int more = (c->extra_hw_frames > 0 ? c->extra_hw_frames : 6) + 1, force = d->flags & AV_XENON_VC1_NO_CHOICE;
     if (!jx_vc1_gpu || d->flags & AV_XENON_VC1_ON_CPU) CPU("the program wants it\n"); if (jx_vc1_dead) CPU("the graphics chip did not answer in an earlier film\n");
     if (c->width * c->height <= 1280 * 720) CPU("%dx%d is fast enough there\n", c->width, c->height); if (laced(c->field_order)) CPU("the film is interlaced\n");
+    if (c->width > 1920 || c->height > 1088) CPU("larger than 1920x1088\n");
     if (jx_vc1_shaders < 0) CPU("the shaders could not be made\n"); if (!force && jx_vc1_room() < 200 + 3 * FFMAX(more - 3, 0)) CPU("%u MB free, the GPU way needs %d\n", jx_vc1_room(), 200 + 3 * FFMAX(more - 3, 0));      /* the GPU's pictures, and the CPU's on top if the film must change */
     if (!jx_vc1_shaders && (jx_vc1_shaders = vc1gpu_init(d->d3d) ? -1 : 1) < 0) CPU("the shaders could not be made, %u MB free\n", jx_vc1_room());      /* on this thread: making shaders does not touch the device's command buffer. They go with the device (jx_vc1_stop) */
     jx_wmv_gpu_more = more; return force ? 2 : 1;
@@ -88,12 +91,13 @@ int ff_xenon_open(AVCodecContext *c)
     if (!atomic_compare_exchange_strong(&who, &none, c)) return AVERROR(EBUSY);
     atomic_store(&aborting, 0); trouble[0] = 0; atomic_store(&bad, 0); atomic_store(&ended, 0); times_reset();
     while (atomic_load(&library)) { if (atomic_load(&aborting)) return AVERROR_EXIT; jx_os_yield(); }      /* the pump closes the last film's library when its last frame is back */
-    if (c->width > 1920 || c->height > 1088) return refuse(c, AVERROR_PATCHWELCOME, name(kind), "picture too big"); c->thread_count = 1;
+    if (kind != JX_H264 /* jxh_check knows its limits */ && (c->width > JX_MOST_SIDE || c->height > JX_MOST_SIDE)) return refuse(c, AVERROR_PATCHWELCOME, name(kind), "larger than 4096x4096"); c->thread_count = 1;
     switch (kind) {
     case JX_MPEG2: { const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(c->pix_fmt); if (d && (d->log2_chroma_w != 1 || d->comp[0].depth != 8)) return refuse(c, AVERROR_PATCHWELCOME, "MPEG", "only 8 bit, 4:2:0 and 4:2:2"); } jx_os_shift = jx_m2_mem & 512 ? 43648 : 0; if (jx_m2_mem & 1) c->get_buffer2 = picture; break;
     case JX_WMV12: case JX_VC1: jx_os_shift = 0; jx_wmv_jobs_now = hint > 1 ? av_clip(hint, 3, 8) : 0; jx_wmv_gpu = kind == JX_VC1 ? on_gpu(c) : 0; if (jx_wmv_sw & 1) c->get_buffer2 = picture; c->flags |= AV_CODEC_FLAG_BITEXACT; break;
     case JX_H264: {
-        JxhInfo i; AVCodecParameters *p = avcodec_parameters_alloc(); int e; if (!p || avcodec_parameters_from_context(p, c) < 0) { avcodec_parameters_free(&p); return AVERROR(ENOMEM); } e = jxh_check(p, &i); avcodec_parameters_free(&p); if (e) return refuse(c, AVERROR_PATCHWELCOME, "H.264", i.why ? i.why : "unknown");
+        JxhInfo i; AVCodecParameters *p = avcodec_parameters_alloc(); int e; JX_front_only = 1; if (!p || avcodec_parameters_from_context(p, c) < 0) { avcodec_parameters_free(&p); return AVERROR(ENOMEM); } e = jxh_check(p, &i); avcodec_parameters_free(&p); if (e) return refuse(c, AVERROR_PATCHWELCOME, "H.264", i.why ? i.why : "unknown");
+        if (i.soft) { JX_front_only = 0; c->get_buffer2 = picture; c->thread_type = FF_THREAD_FRAME; c->thread_count = hint < 0 ? 1 : hint > 1 ? av_clip(hint, 2, 16) : 6; if (jx_h264_vmx & 128) jx_os_places(1); else jx_os_places(0); av_log(c, AV_LOG_ERROR, "H.264: %dx%d is too large for the graphics chip: all on the CPU, slow\n", c->width, c->height); break; }
         { const int most = i.fields ? JXH_FIELD_SLOTS : 32, held = c->extra_hw_frames > 0 ? c->extra_hw_frames : 6; if (i.keep + 1 + held > most) { av_log(c, AV_LOG_ERROR, "H.264: the film keeps %d pictures, the program %d, and one is being decoded: only %d are possible\n", i.keep, held, most); return refuse(c, AVERROR(ENOMEM), "H.264", "too many pictures at one time"); } }      /* else the film could stand still */
         for (int n = hint > 1 ? av_clip(hint, 4, 16) : jx_h264_pictures; ; n = FFMAX(n - 4, 4)) {      /* less memory: fewer pictures in work, slower */
             atomic_store(&library, 1); jxh_size(n); e = jxh_want(&i, (c->extra_hw_frames > 0 ? c->extra_hw_frames : 6) + 1); if (!e && atomic_load(&aborting)) e = -2; if (!e && n > 4 && hint < 2 && (int)jx_vc1_room() < jx_h264_leave) {      /* it fits, but sound, subtitles and the player would have too little: closed by the display thread, once more with fewer */

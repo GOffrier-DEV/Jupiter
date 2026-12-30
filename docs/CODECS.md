@@ -39,7 +39,7 @@ Jupiter lists files ending in `wmv asf mp4 m4v mov avi divx xvid mkv mpg mpeg ts
 | Faster forwards and backwards | both | both; only forwards in files the plugin opens |
 | Chapters | no | no |
 
-### Not in 1.3, planned for later
+### Not in 1.4, planned for later
 
 HEVC, AV1, H.264 with MBAFF in 1080i, and subtitles in separate .srt files.
 
@@ -54,7 +54,21 @@ Measured on a console at 1920 x 1080, on a screen with 60 refreshes per second:
 | VC-1, 24 pictures per second, 20 to 24 Mbit/s | none dropped, in an earlier test player |
 | WMV 7, 60 pictures per second, 20 Mbit/s | too slow: about 36 per second |
 
-The largest picture is 1920 x 1088. A plugin built with `-WithoutFastFilter` reaches only about 30 pictures per second with H.264 at 1080p.
+A plugin built with `-WithoutFastFilter` reaches only about 30 pictures per second with H.264 at 1080p.
+
+### Pictures larger than 1920 x 1080
+
+Since 1.4, the engine takes pictures up to 4096 x 4096. The screen still shows 1080p at most, so a 1080p copy looks the same and plays better.
+
+| Film | What decodes it | Measured on a console |
+|---|---|---|
+| H.264, 8 bit, up to 8191 macroblocks, such as 1080 x 1920, 800 x 2400 or 1440 x 1440 | graphics chip | all 24 pictures per second |
+| H.264, 8 bit, 2560 x 1440, 24 pictures per second, 9 Mbit/s | processor | 11 per second, up to 0.5 s behind the sound |
+| H.264, 8 bit, 4096 x 2160, 24 pictures per second, 80 Mbit/s | processor | about 9 per second at the start, then only key pictures, here one per second, in step with the sound |
+| MPEG-2, 2560 x 1440 and 3840 x 2160, 24 pictures per second | processor | all of them |
+| WMV 8, 2560 x 1440 | processor | 17 per second |
+
+Still refused: more than 4096 on a side, and 10 bit H.264 that is too large for the graphics chip.
 
 ## H.264: the limits of the console's player
 

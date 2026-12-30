@@ -6,7 +6,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-typedef struct JxhInfo { int mb_w, mb_h, refs, reorder, depth, fields /* 1: field pictures may come */, keep /* the most pictures that are references or wait for their turn, by the stream's own word */; const char *why; } JxhInfo;
+typedef struct JxhInfo { int mb_w, mb_h, refs, reorder, depth, fields /* 1: field pictures may come */, keep /* the most pictures that are references or wait for their turn, by the stream's own word */; const char *why; int soft; /* 1: too large for the GPU library: FFmpeg makes the picture on the CPU, slowly */ } JxhInfo;
 /* ---- decoder side, any thread; libavcodec/jxh264_av.c in the patched tree */
 #ifdef AVCODEC_AVCODEC_H
 int jxh_check(const AVCodecParameters *p, JxhInfo *info);        /* 0 = can be played; else info->why says why not. Reads the SPS in the extradata */

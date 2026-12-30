@@ -39,7 +39,7 @@ void expand(float i:INDEX)
   float slice=h1.y,coded=h2.y; float4 ls,ts,s0v,s1v; asm{ vfetch_full ls,il,vfM,DataFormat=FMT_16_16,NumFormat=integer,Stride=16,Offset=1,PrefetchCount=1 }; asm{ vfetch_full ts,it,vfM,DataFormat=FMT_16_16,NumFormat=integer,Stride=16,Offset=1,PrefetchCount=1 };
   float is=slice*724; asm{ vfetch_full s0v.wzyx,is,vfS,DataFormat=FMT_8_8_8_8,NumFormat=integer,Signed=true,Stride=1,PrefetchCount=2
     vfetch_mini s1v.wzyx,DataFormat=FMT_8_8_8_8,NumFormat=integer,Signed=true,Offset=1 }; // type, filter, alpha, beta | chroma QP offsets
-  float y=floor(i*Size.y+.00001), x=i-y*Size.x, intra=h0.x>0, on=s0v.y!=1, t8=frac(h0.y*.5)>=.5;
+  float y=floor(i*Size.y+.001), x=i-y*Size.x, intra=h0.x>0, on=s0v.y!=1, t8=frac(h0.y*.5)>=.5;
   float ff=q.field, lf=frac(ln.y*(1.0/64))>=.5; // field pair, left neighbour in a field pair
   float left=on*(x>0)*(ff==lf)*(s0v.y<2||ls.y==slice)*((intra>0||ln.x>0)?4:1), inner=on*(intra>0?3:1); // between a frame and a field pair: extra()
   float top=on*(q.up>=0)*(q.kind<2)*(s0v.y<2||ts.y==slice)*((intra>0||tn.x>0)?(ff>0?3:4):(q.kind>0?2:1)); // 2: at least 1, without looking at vectors

@@ -4,7 +4,7 @@
 #include "wrap.h"
 #include "films.h"
 #include "guard.h"
-JUPITER_PLUGIN("FFmpeg", "1.3", "GOffrier-DEV", "GPL-2.0-or-later", "Music and films, decoded by FFmpeg 9.0.2 with decoders made for the console")
+JUPITER_PLUGIN("FFmpeg", "1.4", "GOffrier-DEV", "GPL-2.0-or-later", "Music and films, decoded by FFmpeg 9.0.2 with decoders made for the console")
 
 extern "C"
 {

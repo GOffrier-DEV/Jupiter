@@ -1,15 +1,16 @@
 diff --git a/libavcodec/Makefile b/libavcodec/Makefile
 --- a/libavcodec/Makefile
 +++ b/libavcodec/Makefile
-@@ -31,6 +31,7 @@ OBJS = ac3_parser.o                                                     \
+@@ -31,6 +31,8 @@ OBJS = ac3_parser.o                                                     \
         adts_parser.o                                                    \
         allcodecs.o                                                      \
         avcodec.o                                                        \
 +       xenon_av.o                                                       \
++       jx_h264_vmx.o                                                    \
         avdct.o                                                          \
         packet.o                                                         \
         bitstream.o                                                      \
-@@ -425,11 +426,7 @@ OBJS-$(CONFIG_H263_ENCODER)            += mpeg4video.o  \
+@@ -425,11 +427,7 @@ OBJS-$(CONFIG_H263_ENCODER)            += mpeg4video.o  \
                                            h263.o ituh263enc.o h263data.o
  OBJS-$(CONFIG_H263_V4L2M2M_DECODER)    += v4l2_m2m_dec.o
  OBJS-$(CONFIG_H263_V4L2M2M_ENCODER)    += v4l2_m2m_enc.o
@@ -22,7 +23,7 @@ diff --git a/libavcodec/Makefile b/libavcodec/Makefile
  OBJS-$(CONFIG_H264_AMF_ENCODER)        += amfenc_h264.o
  OBJS-$(CONFIG_H264_AMF_DECODER)        += amfdec.o
  OBJS-$(CONFIG_H264_CUVID_DECODER)      += cuviddec.o
-@@ -783,7 +780,7 @@ OBJS-$(CONFIG_VB_DECODER)              += vb.o
+@@ -783,7 +781,7 @@ OBJS-$(CONFIG_VB_DECODER)              += vb.o
  OBJS-$(CONFIG_VBN_DECODER)             += vbndec.o
  OBJS-$(CONFIG_VBN_ENCODER)             += vbnenc.o
  OBJS-$(CONFIG_VBLE_DECODER)            += vble.o
@@ -31,6 +32,14 @@ diff --git a/libavcodec/Makefile b/libavcodec/Makefile
                                            vc1_mc.o vc1_pred.o vc1.o vc1data.o \
                                            msmpeg4_vc1_data.o wmv2data.o
  OBJS-$(CONFIG_VC1_CUVID_DECODER)       += cuviddec.o
+@@ -1436,3 +1434,7 @@ $(SUBDIR)pcm.o: $(SUBDIR)pcm_tables.h
+ $(SUBDIR)qdm2.o: $(SUBDIR)qdm2_tables.h
+ $(SUBDIR)sinewin.o: $(SUBDIR)sinewin_tables.h
+ endif
++
++ifdef HAVE_BIGENDIAN
++$(SUBDIR)jx_h264_vmx.o: CFLAGS += -maltivec
++endif
 diff --git a/libavcodec/avcodec.c b/libavcodec/avcodec.c
 --- a/libavcodec/avcodec.c
 +++ b/libavcodec/avcodec.c
@@ -814,15 +823,18 @@ diff --git a/libavcodec/h264_picture.c b/libavcodec/h264_picture.c
 diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
 --- a/libavcodec/h264_slice.c
 +++ b/libavcodec/h264_slice.c
-@@ -305,6 +305,7 @@ static void copy_picture_range(H264Picture **to, H264Picture *const *from, int c
+@@ -303,8 +303,10 @@ static void copy_picture_range(H264Picture **to, H264Picture *const *from, int c
+     }
+ }
  
++extern int JX_front_only;
  static void color_frame(AVFrame *frame, const int c[4])
  {
-+    return;      /* the planes are no memory */
++    if (JX_front_only) return;      /* the planes are no memory */
      const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(frame->format);
  
      av_assert0(desc->flags & AV_PIX_FMT_FLAG_PLANAR);
-@@ -833,7 +834,7 @@ static enum AVPixelFormat get_pixel_format(H264Context *h, int force_callback)
+@@ -833,7 +835,7 @@ static enum AVPixelFormat get_pixel_format(H264Context *h, int force_callback)
              // and vaQueryCodingProfile() defined in libva.
              *fmt++ = AV_PIX_FMT_VAAPI;
  #endif
@@ -831,19 +843,21 @@ diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
          }
          break;
      case 12:
-@@ -901,10 +902,7 @@ static enum AVPixelFormat get_pixel_format(H264Context *h, int force_callback)
+@@ -901,10 +903,10 @@ static enum AVPixelFormat get_pixel_format(H264Context *h, int force_callback)
  #if CONFIG_H264_VAAPI_HWACCEL
              *fmt++ = AV_PIX_FMT_VAAPI;
  #endif
 -            if (h->avctx->color_range == AVCOL_RANGE_JPEG)
 -                *fmt++ = AV_PIX_FMT_YUVJ420P;
--            else
++            if (!JX_front_only)
++                *fmt++ = h->avctx->color_range == AVCOL_RANGE_JPEG ? AV_PIX_FMT_YUVJ420P : AV_PIX_FMT_YUV420P;
+             else
 -                *fmt++ = AV_PIX_FMT_YUV420P;
-+            *fmt++ = AV_PIX_FMT_XENON;                 /* this decoder writes records, no samples */
++                *fmt++ = AV_PIX_FMT_XENON;             /* this decoder writes records, no samples */
          }
          break;
      default:
-@@ -975,6 +973,8 @@ static int h264_slice_header_init(H264Context *h)
+@@ -975,6 +977,8 @@ static int h264_slice_header_init(H264Context *h)
      ff_set_sar(h->avctx, sps->vui.sar);
      av_pix_fmt_get_chroma_sub_sample(h->avctx->pix_fmt,
                                       &h->chroma_x_shift, &h->chroma_y_shift);
@@ -852,7 +866,7 @@ diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
  
      if (sps->timing_info_present_flag) {
          int64_t den = sps->time_scale;
-@@ -1394,6 +1394,7 @@ static int h264_select_output_frame(H264Context *h)
+@@ -1394,6 +1398,7 @@ static int h264_select_output_frame(H264Context *h)
   * slice in a field (or a frame). It decides whether we are decoding a new frame
   * or a second field in a pair and does the necessary setup.
   */
@@ -860,7 +874,7 @@ diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
  static int h264_field_start(H264Context *h, const H264SliceContext *sl,
                              const H2645NAL *nal, int first_slice)
  {
-@@ -1694,7 +1695,7 @@ static int h264_field_start(H264Context *h, const H264SliceContext *sl,
+@@ -1694,7 +1699,7 @@ static int h264_field_start(H264Context *h, const H264SliceContext *sl,
              return ret;
      }
  
@@ -869,7 +883,7 @@ diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
  }
  
  static int h264_slice_header_parse(const H264Context *h, H264SliceContext *sl,
-@@ -2439,8 +2440,23 @@ static int fill_filter_caches(const H264Context *h, H264SliceContext *sl, int mb
+@@ -2439,8 +2444,23 @@ static int fill_filter_caches(const H264Context *h, H264SliceContext *sl, int mb
      return 0;
  }
  
@@ -893,7 +907,7 @@ diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
      uint8_t *dest_y, *dest_cb, *dest_cr;
      int linesize, uvlinesize, mb_x, mb_y;
      const int end_mb_y       = sl->mb_y + FRAME_MBAFF(h);
-@@ -2529,6 +2545,8 @@ static void decode_finish_row(const H264Context *h, H264SliceContext *sl)
+@@ -2529,6 +2549,8 @@ static void decode_finish_row(const H264Context *h, H264SliceContext *sl)
      int height         =  16      << FRAME_MBAFF(h);
      int deblock_border = (16 + 4) << FRAME_MBAFF(h);
  
@@ -902,7 +916,7 @@ diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
      if (sl->deblocking_filter) {
          if ((top + height) >= pic_height)
              height += deblock_border;
-@@ -2565,6 +2583,60 @@ static void er_add_slice(H264SliceContext *sl,
+@@ -2565,6 +2587,60 @@ static void er_add_slice(H264SliceContext *sl,
      }
  }
  
@@ -946,7 +960,7 @@ diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
 +static JxHandle *jx_handle(const H264Picture *p) { return p && p->f && p->f->buf[0] ? (JxHandle *)p->f->data[0] : NULL; }
 +static int jx_setup(H264Context *h)     /* end of h264_field_start: in decoding order, one picture at a time */
 +{
-+    JxHandle *live[JX_LIVE]; int n = 0, i; JxPic *p = &h->jx; if (p->ticket) { jxh_drop(p->ticket); p->ticket = NULL; }
++    JxHandle *live[JX_LIVE]; int n = 0, i; JxPic *p = &h->jx; if (!JX_front_only) return 0; if (p->ticket) { jxh_drop(p->ticket); p->ticket = NULL; }
 +    if (h->ps.sps->bit_depth_chroma != h->ps.sps->bit_depth_luma || h->ps.sps->chroma_format_idc != 1 || h->ps.sps->transform_bypass || !jxh_fits(h->mb_width, h->mb_height, h->ps.sps->bit_depth_luma, FIELD_PICTURE(h) || FRAME_MBAFF(h))) { p->refused = 1; return AVERROR_PATCHWELCOME; } p->started++;
 +    for (i = 0; i < h->short_ref_count && n < JX_LIVE; i++) if ((live[n] = jx_handle(h->short_ref[i]))) n++;
 +    for (i = 0; i < 16 && n < JX_LIVE; i++) if ((live[n] = jx_handle(h->long_ref[i]))) n++;
@@ -955,7 +969,7 @@ diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
 +}
 +static void jx_begin(H264Context *h)
 +{
-+    JxPic *p = &h->jx; const SPS *sps = h->ps.sps; p->active = 0; if ((sps->bit_depth_luma != 8 && sps->bit_depth_luma != 10) || sps->bit_depth_chroma != sps->bit_depth_luma || sps->transform_bypass || sps->chroma_format_idc != 1 || h->mb_stride != h->mb_width + 1) return;
++    JxPic *p = &h->jx; const SPS *sps = h->ps.sps; p->active = 0; if (!JX_front_only || (sps->bit_depth_luma != 8 && sps->bit_depth_luma != 10) || sps->bit_depth_chroma != sps->bit_depth_luma || sps->transform_bypass || sps->chroma_format_idc != 1 || h->mb_stride != h->mb_width + 1) return;
 +    p->width = h->mb_width; p->deep = h->pixel_shift; p->field = FIELD_PICTURE(h); p->mbaff = FRAME_MBAFF(h); p->height = h->mb_height >> p->field; p->total = p->width * p->height; p->poc = h->cur_pic_ptr->poc * 4 + h->picture_structure; p->fine_count = p->failed = 0; p->solo = !(h->avctx->active_thread_type & FF_THREAD_SLICE); p->part = p->next = 0; if (!p->ticket) return; if (jxr_begin(p) < 0) return;
 +    p->active = 1; jr_picture(h, p->head); p->head->target = jx_handle(h->cur_pic_ptr)->slot;
 +}
@@ -963,7 +977,7 @@ diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
  static int decode_slice(struct AVCodecContext *avctx, void *arg)
  {
      H264SliceContext *sl = arg;
-@@ -2580,7 +2652,11 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
+@@ -2580,7 +2656,11 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
      if (ret < 0)
          return ret;
  
@@ -976,7 +990,7 @@ diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
  
      av_assert0(h->block_offset[15] == (4 * ((scan8[15] - scan8[0]) & 7) << h->pixel_shift) + 4 * sl->linesize * ((scan8[15] - scan8[0]) >> 3));
  
-@@ -2612,6 +2688,7 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
+@@ -2612,6 +2692,7 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
              return ret;
  
          ff_h264_init_cabac_states(h, sl);
@@ -984,7 +998,7 @@ diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
  
          for (;;) {
              int ret, eos;
-@@ -2623,34 +2700,39 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
+@@ -2623,34 +2704,39 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
                  return AVERROR_INVALIDDATA;
              }
  
@@ -1031,7 +1045,7 @@ diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
                  av_log(h->avctx, AV_LOG_ERROR,
                         "error while decoding MB %d %d, bytestream %td\n",
                         sl->mb_x, sl->mb_y,
-@@ -2694,18 +2776,22 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
+@@ -2694,18 +2780,22 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
                  return AVERROR_INVALIDDATA;
              }
  
@@ -1058,7 +1072,7 @@ diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
                  sl->mb_y--;
              }
  
-@@ -2786,6 +2872,7 @@ int ff_h264_execute_decode_slices(H264Context *h)
+@@ -2786,6 +2876,7 @@ int ff_h264_execute_decode_slices(H264Context *h)
      int i, j;
  
      h->slice_ctx[0].next_slice_idx = INT_MAX;
@@ -1066,18 +1080,36 @@ diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
  
      if (h->avctx->hwaccel || context_count < 1)
          return 0;
+diff --git a/libavcodec/h264chroma.c b/libavcodec/h264chroma.c
+--- a/libavcodec/h264chroma.c
++++ b/libavcodec/h264chroma.c
+@@ -16,6 +16,7 @@
+  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+  */
+ 
++#include "jx_h264_vmx.h"
+ #include "config.h"
+ #include "libavutil/attributes.h"
+ #include "h264chroma.h"
+@@ -63,4 +64,5 @@ av_cold void ff_h264chroma_init(H264ChromaContext *c, int bit_depth)
+ #elif ARCH_RISCV
+     ff_h264chroma_init_riscv(c, bit_depth);
+ #endif
++    jx_h264chroma_vmx(c, bit_depth);
+ }
 diff --git a/libavcodec/h264dec.c b/libavcodec/h264dec.c
 --- a/libavcodec/h264dec.c
 +++ b/libavcodec/h264dec.c
-@@ -44,6 +44,7 @@
+@@ -44,6 +44,8 @@
  #include "avcodec.h"
  #include "h264.h"
  #include "h264dec.h"
++#include "jx_h264_vmx.h"
 +#include "xenon_av.h"
  #include "h2645_parse.h"
  #include "h264data.h"
  #include "h264_ps.h"
-@@ -420,6 +421,7 @@ static av_cold int h264_decode_init(AVCodecContext *avctx)
+@@ -420,6 +422,7 @@ static av_cold int h264_decode_init(AVCodecContext *avctx)
  
      ff_h264_flush_change(h);
  
@@ -1085,35 +1117,36 @@ diff --git a/libavcodec/h264dec.c b/libavcodec/h264dec.c
      if (h->enable_er < 0 && (avctx->active_thread_type & FF_THREAD_SLICE))
          h->enable_er = 0;
  
-@@ -857,6 +859,7 @@ static int h264_export_enc_params(AVFrame *f, const H264Picture *p)
+@@ -857,6 +860,8 @@ static int h264_export_enc_params(AVFrame *f, const H264Picture *p)
      return 0;
  }
  
++extern int JX_front_only;
 +static void jx_released(void *opaque, uint8_t *data) { jxh_shown((JxHandle *)data); jxh_unref((JxHandle *)data); ff_xenon_back(); }
  static int output_frame(H264Context *h, AVFrame *dst, H264Picture *srcp)
  {
      int ret;
-@@ -867,6 +870,10 @@ static int output_frame(H264Context *h, AVFrame *dst, H264Picture *srcp)
+@@ -867,6 +872,10 @@ static int output_frame(H264Context *h, AVFrame *dst, H264Picture *srcp)
  
      if (srcp->needs_fg && (ret = av_frame_copy_props(dst, srcp->f)) < 0)
          return ret;
-+    {   /* the frame gets a reference of its own kind: when the receiver drops it, the screen has let the picture go, whatever the picture threads still hold */
++    if (JX_front_only) {   /* the frame gets a reference of its own kind: when the receiver drops it, the screen has let the picture go, whatever the picture threads still hold */
 +        JxHandle *x = (JxHandle *)dst->data[0]; AVBufferRef *b; jxh_ref(x); x->show = 1; b = av_buffer_create((uint8_t *)x, sizeof *x, jx_released, NULL, 0);
 +        if (!b) { jxh_unref(x); av_frame_unref(dst); return AVERROR(ENOMEM); } av_buffer_unref(&dst->buf[0]); dst->buf[0] = b; ff_xenon_out();
 +    }
  
      if (srcp->decode_error_flags) {
          atomic_int *decode_error = srcp->decode_error_flags;
-@@ -934,7 +941,7 @@ static int finalize_frame(H264Context *h, AVFrame *dst, H264Picture *out, int *g
+@@ -934,7 +943,7 @@ static int finalize_frame(H264Context *h, AVFrame *dst, H264Picture *out, int *g
          )
              return 0;
  
 -        if (!h->avctx->hwaccel &&
-+        if (0 &&     /* a missing field cannot be copied here: the planes are no memory */
++        if (!JX_front_only &&     /* else a missing field cannot be copied here: the planes are no memory */
              (out->field_poc[0] == INT_MAX ||
               out->field_poc[1] == INT_MAX)
             ) {
-@@ -1016,7 +1023,7 @@ static int send_next_delayed_frame(H264Context *h, AVFrame *dst_frame,
+@@ -1016,7 +1025,7 @@ static int send_next_delayed_frame(H264Context *h, AVFrame *dst_frame,
      return buf_index;
  }
  
@@ -1122,15 +1155,15 @@ diff --git a/libavcodec/h264dec.c b/libavcodec/h264dec.c
                               int *got_frame, AVPacket *avpkt)
  {
      const uint8_t *buf = avpkt->data;
-@@ -1074,6 +1081,7 @@ static int h264_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+@@ -1074,6 +1083,7 @@ static int h264_decode_frame(AVCodecContext *avctx, AVFrame *pict,
          /* Wait for second field. */
          if (h->next_output_pic) {
              ret = finalize_frame(h, pict, h->next_output_pic, got_frame);
-+            if (!*got_frame) jxh_shown((JxHandle *)h->next_output_pic->f->data[0]);
++            if (!*got_frame && JX_front_only) jxh_shown((JxHandle *)h->next_output_pic->f->data[0]);
              if (ret < 0)
                  return ret;
          }
-@@ -1085,6 +1093,13 @@ static int h264_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+@@ -1085,6 +1095,13 @@ static int h264_decode_frame(AVCodecContext *avctx, AVFrame *pict,
  
      return buf_size;
  }
@@ -1144,7 +1177,30 @@ diff --git a/libavcodec/h264dec.c b/libavcodec/h264dec.c
  
  #define OFFSET(x) offsetof(H264Context, x)
  #define VD AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_DECODING_PARAM
-@@ -1146,6 +1161,7 @@ const FFCodec ff_h264_decoder = {
+@@ -1106,6 +1123,13 @@ static const AVClass h264_class = {
+     .version    = LIBAVUTIL_VERSION_INT,
+ };
+ 
++static int jx_decode_frame(AVCodecContext *avctx, AVFrame *pict, int *got_frame, AVPacket *avpkt)
++{
++    DECLARE_ALIGNED(16, uint8_t, regs)[96]; int ret;
++    jx_vmx_keep(regs); ret = h264_decode_frame(avctx, pict, got_frame, avpkt); jx_vmx_back(regs);
++    return ret;
++}
++
+ const FFCodec ff_h264_decoder = {
+     .p.name                = "h264",
+     CODEC_LONG_NAME("H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10"),
+@@ -1114,7 +1138,7 @@ const FFCodec ff_h264_decoder = {
+     .priv_data_size        = sizeof(H264Context),
+     .init                  = h264_decode_init,
+     .close                 = h264_decode_end,
+-    FF_CODEC_DECODE_CB(h264_decode_frame),
++    FF_CODEC_DECODE_CB(jx_decode_frame),
+     .p.capabilities        = AV_CODEC_CAP_DR1 |
+                              AV_CODEC_CAP_DELAY | AV_CODEC_CAP_SLICE_THREADS |
+                              AV_CODEC_CAP_FRAME_THREADS,
+@@ -1146,6 +1170,7 @@ const FFCodec ff_h264_decoder = {
  #if CONFIG_H264_VULKAN_HWACCEL
                                 HWACCEL_VULKAN(h264),
  #endif
@@ -1233,6 +1289,40 @@ diff --git a/libavcodec/h264dec.h b/libavcodec/h264dec.h
  
  void ff_h264_init_cabac_states(const H264Context *h, H264SliceContext *sl);
  
+diff --git a/libavcodec/h264dsp.c b/libavcodec/h264dsp.c
+--- a/libavcodec/h264dsp.c
++++ b/libavcodec/h264dsp.c
+@@ -25,6 +25,7 @@
+  * @author Michael Niedermayer <michaelni@gmx.at>
+  */
+ 
++#include "jx_h264_vmx.h"
+ #include <stdint.h>
+ 
+ #include "libavutil/attributes.h"
+@@ -167,4 +168,5 @@ av_cold void ff_h264dsp_init(H264DSPContext *c, const int bit_depth,
+ #elif ARCH_LOONGARCH
+     ff_h264dsp_init_loongarch(c, bit_depth, chroma_format_idc);
+ #endif
++    jx_h264dsp_vmx(c, bit_depth, chroma_format_idc);
+ }
+diff --git a/libavcodec/h264qpel.c b/libavcodec/h264qpel.c
+--- a/libavcodec/h264qpel.c
++++ b/libavcodec/h264qpel.c
+@@ -19,6 +19,7 @@
+  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+  */
+ 
++#include "jx_h264_vmx.h"
+ #include "libavutil/attributes.h"
+ #include "libavutil/common.h"
+ #include "h264qpel.h"
+@@ -111,4 +112,5 @@ av_cold void ff_h264qpel_init(H264QpelContext *c, int bit_depth)
+ #elif ARCH_LOONGARCH64
+     ff_h264qpel_init_loongarch(c, bit_depth);
+ #endif
++    jx_h264qpel_vmx(c, bit_depth);
+ }
 diff --git a/libavcodec/idctdsp.c b/libavcodec/idctdsp.c
 --- a/libavcodec/idctdsp.c
 +++ b/libavcodec/idctdsp.c

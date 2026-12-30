@@ -21,6 +21,7 @@ The plugin has its own film engine, with picture decoders made for the console's
 
 - H.264 with 4:2:0 on the graphics chip: progressive with 8 or 10 bits, and interlaced with 8 bits. Interlaced films of the MBAFF kind only up to 720 x 576, larger ones are too slow
 - VC-1 and WMV 9: progressive above 1280 x 720 on the graphics chip, smaller ones and interlaced VC-1 on the processor
+- Pictures up to 4096 x 4096. H.264 larger than the graphics chip can take (8191 macroblocks, about 1080p) is decoded on the processor, 8 bit only and too slow for smooth playback: 1440p leaves out pictures, 4K soon shows only key pictures
 - MPEG-1, MPEG-2, WMV 7 and 8 on the processor
 
 Subtitles inside the file (text, and the pictures of DVDs and Blu-rays) and a choice of sound track belong to it. [What has been checked](../../docs/CODECS.md) is in the table. Text subtitles are drawn by libass with the styles and fonts they bring along; for other letters the fonts in Jupiter's `media\fonts` are used. If that fails, or memory is short, they appear as plain lines.

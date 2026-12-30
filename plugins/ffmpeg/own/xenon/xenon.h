@@ -15,7 +15,7 @@ void jx_os_start(void); void jx_os_stop(void); double jx_os_now(void); void jx_o
 void jx_os_lock(void); void jx_os_unlock(void); void jx_os_sleep(void); void jx_os_wake(void);
 void *jx_os_thread(void (*f)(void *), void *arg, int number); void jx_os_join(void *thread);
 void jx_os_spread(void (*f)(void *, int), void *p, int n, int threads);
-unsigned char *jx_os_take(unsigned n); void jx_os_give(unsigned char *p); int jx_os_drop(void); extern int jx_os_short; /* a picture found no memory */ void jx_os_wreck(void); void jx_os_flush(const unsigned char *p, int n); extern int jx_os_shift;
+void jx_os_places(int pooled); unsigned char *jx_os_take(unsigned n); void jx_os_give(unsigned char *p); int jx_os_drop(void); extern int jx_os_short; /* a picture found no memory */ void jx_os_wreck(void); void jx_os_flush(const unsigned char *p, int n); extern int jx_os_shift;
 /* MPEG-1/2. vmx: 1 our transforms and prediction. mem: 1 pictures in large pages, 2 fetch ahead, 4 blank output lines, 8 clear blocks with dcbz, 16 (with new) coefficient reader, 32 short transforms, 64 transforms without loops, 128 prediction four rows at a time,
  * 256 tiles, 512 pictures shifted against each other, 1024 residual of a whole macroblock, 2048 prediction and residual in one pass, 4096 the same for 4:2:2, field pictures and all vector types. parts: pieces a picture is cut into, at most 31, 1 = no threads. Best: vmx 1, mem 7679, new 1, 5 threads, 31 parts.
  * 7679 = 8191 without 512: shifted pictures do not begin on 4096 bytes, which the GPU's textures need. A program that does not show them may take 8191 */

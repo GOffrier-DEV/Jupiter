@@ -18,7 +18,7 @@ int jx_os_drop() { int left = 0; EnterCriticalSection(&desk); for (int i = 0; i 
 void jx_os_wreck() { for (int i = 0; i < 40; i++) { if (pool[i].raw) XPhysicalFree(pool[i].raw); pool[i].raw = pool[i].base = NULL; pool[i].size = 0; pool[i].used = false; } }      // after a fault, when no thread and no GPU reads the pictures any more: all of them, whoever held them
 void jx_os_flush(const unsigned char* p, int n) { const unsigned char* e = p + n; for (p = (const unsigned char*)((DWORD)p & ~127); p < e; p += 128) __dcbst(0, p); }
 // ---- the pipeline's lock and workers
-void th_end(); extern "C" void jxh_stop(); void th_setup(const int* on, int n, int pooled);                             // threads.cpp: FFmpeg's mutexes, conditions and threads, for all decoders
+extern "C" void jx_os_places(int pooled); void th_end(); extern "C" void jxh_stop(); void th_setup(const int* on, int n, int pooled);                             // threads.cpp: FFmpeg's mutexes, conditions and threads, for all decoders
 static CRITICAL_SECTION door; static HANDLE bell[16]; static bool asleep[16], taken[16]; static const char on[] = { 2, 4, 1, 5, 3 };
 void jx_os_lock() { jx_th_in_cs(&door); } void jx_os_unlock() { jx_th_out_cs(&door); }
 // A bell belongs to its sleeper until that one has the lock again, not only until it is rung: before, a thread woken but not yet at its bell could lose the ring to the next sleeper on the same bell, and slept for ever
@@ -34,7 +34,7 @@ static DWORD WINAPI help(void*) { JX_MINE(m); jx_th_mine(m, 1); for (;;) { jx_th
 void jx_os_spread(Fn f, void* p, int n, int threads) { const int h = min(min(threads, n), 5) - 1; if (h < 1) { for (int i = 0; i < n; i++) f(p, i); return; } job.f = f; job.p = p; job.n = n; job.next = 0; job.left = h; __lwsync(); ReleaseSemaphore(job.go, h, NULL); take(); jx_th_until(job.end); __lwsync(); }
 void jx_os_start()
 {
-    if (perMs) return; LARGE_INTEGER f; QueryPerformanceFrequency(&f); perMs = 1000.0 / f.QuadPart; InitializeCriticalSection(&door); InitializeCriticalSection(&desk); { static const int all[] = { 2, 4, 1, 3, 5 }; th_setup(all, 5, 0); } for (int i = 0; i < 16; i++) bell[i] = CreateEvent(NULL, FALSE, FALSE, NULL);
+    if (perMs) return; LARGE_INTEGER f; QueryPerformanceFrequency(&f); perMs = 1000.0 / f.QuadPart; InitializeCriticalSection(&door); InitializeCriticalSection(&desk); jx_os_places(0); for (int i = 0; i < 16; i++) bell[i] = CreateEvent(NULL, FALSE, FALSE, NULL);
     job.go = CreateSemaphore(NULL, 0, 8, NULL); job.end = CreateEvent(NULL, FALSE, FALSE, NULL); static const int with[] = { 4, 1, 3, 5 };      // the caller is on 2
     for (int i = 0; i < 4; i++) { HANDLE t = CreateThread(NULL, 512 * 1024, help, NULL, CREATE_SUSPENDED, NULL); if (!t) continue; jx_th_known(t); XSetThreadProcessor(t, with[i]); helper[i] = t; ResumeThread(t); }
 }
@@ -44,3 +44,5 @@ void jx_os_stop()
     if (!perMs) return; over = true; __lwsync(); ReleaseSemaphore(job.go, 4, NULL); for (int i = 0; i < 4; i++) if (helper[i]) { WaitForSingleObject(helper[i], INFINITE); jx_th_forget(helper[i]); CloseHandle(helper[i]); helper[i] = NULL; } CloseHandle(job.go); CloseHandle(job.end);
     for (int i = 0; i < 16; i++) { CloseHandle(bell[i]); asleep[i] = taken[i] = false; } jx_os_drop(); DeleteCriticalSection(&desk); DeleteCriticalSection(&door); jxh_stop(); th_end(); over = false; perMs = 0;
 }
+// The hardware threads for FFmpeg's threads. pooled: more threads than places, and the oldest picture goes first (h264/threads.cpp)
+extern "C" void jx_os_places(int pooled) { static const int all[] = { 2, 4, 1, 3, 5 }; th_setup(all, 5, pooled); }

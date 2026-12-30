@@ -54,7 +54,7 @@ Set fetchSet(float x,float y,uniform int D,uniform int E)
 }
 void main(float i:INDEX)
 {
-  float y=floor(i/Size.z+.0001), x=i-y*Size.z; float at; float4 tg; asm{ vfetch_full tg,i,vfT,DataFormat=FMT_32,NumFormat=integer,Stride=1,PrefetchCount=1 }; at=tg.x;
+  float y=floor(i/Size.z+.001), x=i-y*Size.z; float at; float4 tg; asm{ vfetch_full tg,i,vfT,DataFormat=FMT_32,NumFormat=integer,Stride=1,PrefetchCount=1 }; at=tg.x;
   float2 u=float2(x*8+EX*4,y*4+EY*2); float4 a0x,a1x,a2x,a3x,b0x,b1x,b2x,b3x;
   TF(a0x,u,Cur,-1.5,-0.5) TF(a1x,u,Cur,-0.5,-0.5) TF(a2x,u,Cur,0.5,-0.5) TF(a3x,u,Cur,1.5,-0.5)
   TF(b0x,u,Cur,-1.5,0.5) TF(b1x,u,Cur,-0.5,0.5) TF(b2x,u,Cur,0.5,0.5) TF(b3x,u,Cur,1.5,0.5)

@@ -6,10 +6,14 @@ static void mix(int16_t *to, const int16_t *from, int n, int volume) { while (n-
 #define FILM_LOG 64
 static float film_ms[FILM_LOG], film_worst; static int film_bytes[FILM_LOG], film_decoded;      /* the last pictures: how long, how many bytes */
 static int64_t film_last; static int film_way = -1;
+/* H.264 too large for the graphics chip is far too slow on the CPU: film_soft, how many pictures are in work there. film_keys: from now on only key pictures, in step with the sound. film_keyAt: the last one that was sent, s */
+static int film_soft, film_keys; static double film_keyAt;
+static double soft_ms(void) { double t = 0; for (int i = 1; i <= 8; i++) t += film_ms[(film_decoded - i) & (FILM_LOG - 1)] / 8; return film_decoded < 14 ? 0 : t; }      /* per picture, at the speed they come out: sending waits for a free thread */
 static double until = -1e9, fps;                                             /* until: where a jump goes to; what comes before it is decoded unseen */
 static int timed_send(AVCodecContext *c, AVPacket *p)
 {
     if (c->codec_type != AVMEDIA_TYPE_VIDEO || !p || !p->size) return avcodec_send_packet(c, p);
+    if (film_soft) { if (p->flags & AV_PKT_FLAG_KEY) { if (p->pts != AV_NOPTS_VALUE) film_keyAt = p->pts * av_q2d(c->pkt_timebase); } else if (film_keys) return 0; }
     { const int n = p->size; int skip = film_skipping; if (until > -1e9) skip = p->pts != AV_NOPTS_VALUE && c->pkt_timebase.num > 0 && p->pts * av_q2d(c->pkt_timebase) < until - 3.5 / (fps > 0 ? fps : 25);      /* by the time of each packet: the decoder is up to 16 pictures ahead of what comes out */
       c->skip_frame = skip ? AVDISCARD_NONREF : AVDISCARD_DEFAULT; const double a = jff_now(); const int e = avcodec_send_packet(c, p); if (e != AVERROR(EAGAIN)) { const int i = film_decoded & (FILM_LOG - 1); film_ms[i] = (float)(jff_now() - a); film_bytes[i] = n; if (film_ms[i] > film_worst) film_worst = film_ms[i]; film_decoded++; } return e; }
 }

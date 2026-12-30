@@ -44,7 +44,7 @@ The FTP server is off until you turn it on. Jupiter makes up its password the fi
 ## Known limits
 
 - The FFmpeg plugin plays H.264, MPEG-1, MPEG-2, WMV 7 to 9 and VC-1 films itself, with the subtitles inside the file and a choice of sound track. Interlaced films are made smooth automatically. Every other film, and every film from a media server, goes to the console's own player. Without the plugin that player does it all: WMV, MP4, M4V, MOV, AVI and MPG, with H.264, MPEG-4, MPEG-2 or VC-1 pictures.
-- Pictures larger than 1920 x 1080, HEVC, VP9 and AV1 don't play. The plugin leaves out interlaced H.264 of the MBAFF kind above 720 x 576, which is too slow, and separate subtitle files. 10 bit H.264 needs the plugin. [Every format and limit](docs/CODECS.md).
+- HEVC, VP9 and AV1 don't play. H.264 films larger than 1080p, such as 1440p and 4K, need the plugin and don't play smoothly. The plugin leaves out interlaced H.264 of the MBAFF kind above 720 x 576, which is too slow, and separate subtitle files. 10 bit H.264 needs the plugin. [Every format and limit](docs/CODECS.md).
 - Without a plugin, music means MP3 and WMA. The [FFmpeg plugin](plugins/ffmpeg/README.md) adds over 200 decoders, from FLAC and AAC to Vorbis and Opus.
 - Not tested yet: signing out, sending messages, the avatar editor, USB drives, deleting games, and the power options.
 
@@ -79,7 +79,7 @@ You need Windows, the Xbox 360 SDK (21256) with `XEDK` set, and nothing else for
 ```powershell
 cd xbox
 .\build.ps1                          # build\jupiter.xex and build\media
-.\release.ps1 -Version 1.3           # clean build and build\Jupiter-1.3.zip, with the FFmpeg plugin if it has been built
+.\release.ps1 -Version 1.4           # clean build and build\Jupiter-1.4.zip, with the FFmpeg plugin if it has been built
 .\deploy.ps1 -Console <address>      # copies it to a console running XBDM
 ```
 

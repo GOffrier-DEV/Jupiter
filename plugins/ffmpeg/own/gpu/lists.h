@@ -23,7 +23,7 @@
 #define JX_AHEAD(p, o)
 #endif
 typedef h264_u32 jx32; typedef h264_u16 jx16; typedef h264_u8 jx8;
-enum { JX_PAD = 4, JX_MAX_LEVELS = 1024, JX_NONE = 65535, JX_WEIGHTS = 8192, JX_KEYS = 256, JX_CLASSES = 16, JX_PARTS = 8, JX_REFS = 32 /* slots */, JX_PAIRED = 24 /* slots with fields */, JX_ID_KINDS = 5 /* what a sampler can be set to with S slots: S slots or 2 S fields, 2 * slot + bottom; MBAFF: S slots, then for macroblocks of the top field 2 S fields, of the bottom field 2 S. 2 lists * 5 * S * JX_KEYS must fit into 16 bits: S <= 25 */ };
+enum { JX_PAD = 4, JX_MAX_LEVELS = 2176 /* at most 4 per step of x + 2 y: 32 x 255 macroblocks */, JX_NONE = 65535, JX_WEIGHTS = 8192, JX_KEYS = 256, JX_CLASSES = 16, JX_PARTS = 8, JX_REFS = 32 /* slots */, JX_PAIRED = 24 /* slots with fields */, JX_ID_KINDS = 5 /* what a sampler can be set to with S slots: S slots or 2 S fields, 2 * slot + bottom; MBAFF: S slots, then for macroblocks of the top field 2 S fields, of the bottom field 2 S. 2 lists * 5 * S * JX_KEYS must fit into 16 bits: S <= 25 */ };
 typedef struct JxDraw { jx32 shader, first, count, pic; } JxDraw;              /* pic: library picture number the reference sampler needs */
 typedef struct JxLevel { jx32 luma[4][2], chroma[2][2]; } JxLevel;             /* first, count of i4, i8, i16, pcm (vertices) and ic, pcm */
 typedef struct JxWeight { jx32 stamp; jx16 id, on; } JxWeight;

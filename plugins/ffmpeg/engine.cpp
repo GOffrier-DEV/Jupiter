@@ -16,6 +16,7 @@
 #include "layer.h"
 #include "film_vs.h"
 #include "film_ps.h"
+#include "film_wide.h"
 #include "film_pic.h"
 extern "C" const void* jupiterD3d[]; extern "C" void jx_film_fault(void); extern "C" int jx_film_begun(void); extern "C" void jx_film_quiet(void); volatile LONG engineInUse;
 // ---- time, memory, threads
@@ -63,16 +64,16 @@ extern "C" int jx_audio_start(void) { soundOn = 1; soundThread = CreateThread(NU
 extern "C" void jx_audio_close(void) { soundOn = 0; if (soundThread) { jx_th_until(soundThread); jx_th_forget(soundThread); CloseHandle(soundThread); soundThread = NULL; } if (voice) { voice->Stop(0); voice->FlushSourceBuffers(); voice->DestroyVoice(); voice = NULL; } if (store) XPhysicalFree(store); store = NULL; if (freeOne) CloseHandle(freeOne); freeOne = NULL; }
 extern "C" int jx_audio_dry(void) { return dry; }
 // ---- drawing
-enum { SHEET_W = 1920, SHEET_H = 1088 }; static D3DDevice* dev; static D3DVertexShader* vs; static D3DPixelShader *ps, *psSub; static D3DVertexDeclaration* decl; static D3DTexture shown[4], sheet[2]; static BYTE* sheetAt[2]; static int turn, shownId, sheetId, sheetNow; static FilmPicture now_; static bool any, laced; static int laceTold, out, outId, outField;
+enum { SHEET_W = 1920, SHEET_H = 1088 }; static D3DDevice* dev; static D3DVertexShader* vs; static D3DPixelShader *ps, *psWide, *psSub; static D3DVertexDeclaration* decl; static D3DTexture shown[4], sheet[2]; static BYTE* sheetAt[2]; static int turn, shownId, sheetId, sheetNow; static FilmPicture now_; static bool any, laced; static int laceTold, out, outId, outField;
 static void shutScreen()                                                     // the GPU has finished with all of it: jx_film_close waited
 {
-    laceShut(); laced = false; if (dev) { dev->SetTexture(0, NULL); jx_subs_end(); dev->SetVertexShader(NULL); dev->SetPixelShader(NULL); dev->SetVertexDeclaration(NULL); } if (vs) vs->Release(); if (ps) ps->Release(); if (psSub) psSub->Release(); if (decl) decl->Release(); vs = NULL; ps = psSub = NULL; decl = NULL; for (int i = 0; i < 2; i++) { if (sheetAt[i]) XPhysicalFree(sheetAt[i]); sheetAt[i] = NULL; } dev = NULL;
+    laceShut(); laced = false; if (dev) { dev->SetTexture(0, NULL); jx_subs_end(); dev->SetVertexShader(NULL); dev->SetPixelShader(NULL); dev->SetVertexDeclaration(NULL); } if (vs) vs->Release(); if (ps) ps->Release(); if (psWide) psWide->Release(); if (psSub) psSub->Release(); if (decl) decl->Release(); vs = NULL; ps = psWide = psSub = NULL; decl = NULL; for (int i = 0; i < 2; i++) { if (sheetAt[i]) XPhysicalFree(sheetAt[i]); sheetAt[i] = NULL; } dev = NULL;
 }
 double film_pump; static struct { DWORD fence; int n; } given[8]; static int givenAt; extern "C" void jx_gpu_given(int n) { if (!dev) return; givenAt = (givenAt + 1) & 7; given[givenAt].fence = dev->InsertFence(); given[givenAt].n = n; } extern "C" int jx_gpu_left(void) { int n = 0; if (dev) for (int i = 0; i < 8; i++) if (given[i].n) { if (dev->IsFencePending(given[i].fence)) n += given[i].n; else given[i].n = 0; } return n; }
 static bool openScreen(D3DDevice* d)
 {
     dev = d; givenAt = 0; ZeroMemory(given, sizeof given); any = false; shownId = sheetId = -1; turn = sheetNow = 0; const D3DVERTEXELEMENT9 e[] = { { 0, 0, D3DDECLTYPE_FLOAT2, 0, D3DDECLUSAGE_POSITION, 0 }, { 0, 8, D3DDECLTYPE_FLOAT2, 0, D3DDECLUSAGE_TEXCOORD, 0 }, D3DDECL_END() };
-    if (SUCCEEDED(dev->CreateVertexShader(g_film_vs, &vs)) && SUCCEEDED(dev->CreatePixelShader(g_film_ps, &ps)) && SUCCEEDED(dev->CreatePixelShader(g_film_pic, &psSub)) && SUCCEEDED(dev->CreateVertexDeclaration(e, &decl))) { laceTold = out = 0; outId = -1; if (!laceOpen(dev)) jupiter::log("no memory for deinterlacing"); return true; } shutScreen(); return false;
+    if (SUCCEEDED(dev->CreateVertexShader(g_film_vs, &vs)) && SUCCEEDED(dev->CreatePixelShader(g_film_ps, &ps)) && SUCCEEDED(dev->CreatePixelShader(g_film_wide, &psWide)) && SUCCEEDED(dev->CreatePixelShader(g_film_pic, &psSub)) && SUCCEEDED(dev->CreateVertexDeclaration(e, &decl))) { laceTold = out = 0; outId = -1; if (!laceOpen(dev)) jupiter::log("no memory for deinterlacing"); return true; } shutScreen(); return false;
 }
 // Cut to the screen first: with a corner outside it (fill mode) the GPU interpolates the place too inexactly, up to 1/100 of a sample and along the diagonal more than 1/32 (measured); with all corners inside at most 1/1000
 static void quad(float x, float y, float w, float h, float u, float v)       // in pixels of the viewport
@@ -83,9 +84,9 @@ static void quad(float x, float y, float w, float h, float u, float v)       // 
 static void sampler(D3DTEXTUREFILTERTYPE f) { dev->SetSamplerState(0, D3DSAMP_MINFILTER, f); dev->SetSamplerState(0, D3DSAMP_MAGFILTER, f); dev->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE); dev->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP); dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP); }
 static void samples(const FilmPicture& q, float x, float y, float w, float h)  // from the decoder's own memory: one linear texture whose row holds two rows of the picture
 {
-    const int rows = (q.chroma + q.ch + 1) / 2, wide = q.step * 2; if (q.id != shownId) { shownId = q.id; turn = (turn + 1) & 3; ZeroMemory(&shown[turn], sizeof shown[0]); XGSetTextureHeaderEx(wide, rows, 1, 0, D3DFMT_LIN_L8, 0, 0, 0, 0, wide, &shown[turn], NULL, NULL); XGOffsetResourceAddress(&shown[turn], (void*)q.y); dev->InvalidateGpuCache((void*)q.y, (wide * rows + 4095) & ~4095, 0); }
-    float c[5][4] = { { 1.0f / wide, 1.0f / rows, (float)q.step, (float)q.chroma }, { (float)q.w, (float)q.h, (float)q.cw, (float)q.ch } }; filmColours(q.matrix, q.full, &c[2]);
-    dev->SetPixelShader(ps); dev->SetPixelShaderConstantF(0, c[0], 5); dev->SetTexture(0, &shown[turn]); sampler(D3DTEXF_POINT); quad(x, y, w, h, 1, 1);
+    const int rows = (q.chroma + q.ch + 1) / 2, wide = q.step * 2; const bool pair = wide > 8192; if (q.id != shownId) { shownId = q.id; turn = (turn + 1) & 3; ZeroMemory(&shown[turn], sizeof shown[0]); XGSetTextureHeaderEx(pair ? q.step : wide, rows, 1, 0, pair ? D3DFMT_LIN_A8L8 : D3DFMT_LIN_L8, 0, 0, 0, 0, wide, &shown[turn], NULL, NULL); XGOffsetResourceAddress(&shown[turn], (void*)q.y); dev->InvalidateGpuCache((void*)q.y, (wide * rows + 4095) & ~4095, 0); }
+    float c[5][4] = { { 1.0f / (pair ? q.step : wide), 1.0f / rows, (float)q.step, (float)q.chroma }, { (float)q.w, (float)q.h, (float)q.cw, (float)q.ch } }; filmColours(q.matrix, q.full, &c[2]);
+    dev->SetPixelShader(pair ? psWide : ps); dev->SetPixelShaderConstantF(0, c[0], 5); dev->SetTexture(0, &shown[turn]); sampler(D3DTEXF_POINT); quad(x, y, w, h, 1, 1);
 }
 static void subtitle(const FilmPicture& q, float x, float y, float w, float h)
 {
