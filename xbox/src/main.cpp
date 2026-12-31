@@ -71,6 +71,7 @@ static D3DPRESENT_PARAMETERS pp;                                                
 #include "tab_system.h"
 #include "hud.h"
 #include "neon_visual.h"
+#include "theme.h"
 #include "blades.h"
 #include "guide_old.h"
 #include "sound.h"
@@ -267,7 +268,7 @@ void __cdecl main()
         if (film_trial::on) hit |= film_trial::button();
         const bool waits = filmWaits(); if (waits) { hit = b = 0; lx = ly = lt = rt = 0; }
         const bool stay = full || waits || shell::asking();   // a question holds the ship where it is
-        const bool plain = blades::wear(); if (plain && frame > 600) old_guide::load(); static bool wasPlain; if (wasPlain && !plain) { ships::shadowDirty = true; post::irisReady = false; } wasPlain = plain;   // another look, without the scene behind it
+        const bool plain = blades::wear(); theme::frame(plain); if (plain && frame > 600) old_guide::load(); static bool wasPlain; if (wasPlain && !plain) { ships::shadowDirty = true; post::irisReady = false; } wasPlain = plain;   // another look, without the scene behind it
         if (plain) { d.fl.on = false; if (!stay) blades::turn(d.tab, hit); }
         else { if (!stay && hit & XINPUT_GAMEPAD_LEFT_SHOULDER) d.go(d.tab - 1); if (!stay && hit & XINPUT_GAMEPAD_RIGHT_SHOULDER) d.go(d.tab + 1); }
         if (!full && hit & XINPUT_GAMEPAD_BACK) settings::now.timing ^= 1; bool stats = settings::now.timing != 0;
@@ -304,7 +305,6 @@ void __cdecl main()
         }
         LARGE_INTEGER end; QueryPerformanceCounter(&end); cpuMs = (float)(end.QuadPart - now.QuadPart) * 1000 / freq.QuadPart;
         D3DSWAP_STATUS q; for (dev->QuerySwapStatus(&q); q.EnqueuedCount + 1 >= 3; dev->QuerySwapStatus(&q)) Sleep(sys::resting ? 1 : 0);   // wait for a picture that is no longer on screen
-        { static LONG ui; static DWORD since; static bool was; const DWORD n = GetTickCount(); if (ui != shell::systemUi) { ui = shell::systemUi; since = n; was = true; } if (was && !ui && n - since > 1500) was = false; const bool to = !plain && !ui && !was; if (to != ahead) dev->SetSwapMode(ahead = to); }   // in step with the screen: always in the Blades look, which has the time for it, and around the Guide
         dev->Resolve(D3DRESOLVE_RENDERTARGET0, NULL, front[frame % 3], NULL, 0, 0, NULL, 0, 0, NULL);
 #ifdef TEST_SHOTS
         shots(d, front[frame % 3]); stats = false;
@@ -314,6 +314,7 @@ void __cdecl main()
         if (film_trial::on) film_trial::gpuEnd();
         if (!ahead) dev->SynchronizeToPresentationInterval();                            // after the copy, right before the switch: the other way round the switch misses the gap between two refreshes
         dev->Swap(front[frame % 3], NULL); change::frame(); if (!frame) moment("picture");
+        { static LONG ui; static DWORD since; static bool was; const DWORD n = GetTickCount(); if (ui != shell::systemUi) { ui = shell::systemUi; since = n; was = true; } if (was && !ui && n - since > 1500) was = false; const bool to = !plain && !ui && !was || change::moved && n - change::moved < 4000; if (to != ahead) { dev->BlockUntilIdle(); dev->SetSwapMode(ahead = to); } }   // in step with the screen: always in the Blades look, which has the time for it, and around the Guide; not while the screen changes its resolution. Only between two pictures, with nothing under way
         if (++frame % 300 == 0) { char s[128]; sprintf_s(s, "frame %u  gpu %.2f ms  worst %.2f ms  cpu %.2f ms  drops %u\n", frame, gpuMs, worst, cpuMs, drops); OutputDebugStringA(s); worst = 0; }
     }
 }

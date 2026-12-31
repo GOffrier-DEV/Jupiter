@@ -86,7 +86,7 @@ const found = {}; (function walk(d) { for (const f of fs.readdirSync(d, { withFi
 // ---- the tree. PROP numbers and the structs are the ones in src/blades.h
 const PROP = { Show: 0, Opacity: 1, Position: 2, Scale: 3, Rotation: 4, Pivot: 5, Width: 6, Height: 7, Visual: 8, 'Fill.Scale': 9, 'Fill.Rotation': 10, 'Fill.Translation': 11, TextColor: 12, 'Fill.FillColor': 12, ImagePath: 13, 'Fill.TextureFileName': 13 }, STOPC = 16, STOPP = 32;
 for (const q of skin[HUD].scr_Notification.kids) { if (q.id === 'round') q.hard = true; if (q.id === 'bgCurve1') for (const c of q.kids) if (c.h > 50) c.hard = true; }   // the bar and its round ends meet: without a hard edge a line shows between them
-const TAG = { Indicator1: 31, Indicator2: 32, Indicator3: 33, Indicator4: 34, blade_0_txt: 1, blade_1_txt: 2, blade_2_txt: 3, blade_3_txt: 4, blade_4_txt: 5, Tab1: 11, Tab2: 12, Tab3: 13, Tab4: 14, Tab5: 15, content_panel_blink: 20 }, DROP = /^(imgLogo|Picture_blade\d|Tab6|blade_5_txt|LiveVisionEffectOverlay|OOBE_background|WingBoot\w+)$|Sounds$/;
+const TAG = { Indicator1: 31, Indicator2: 32, Indicator3: 33, Indicator4: 34, blade_0_txt: 1, blade_1_txt: 2, blade_2_txt: 3, blade_3_txt: 4, blade_4_txt: 5, Tab1: 11, Tab2: 12, Tab3: 13, Tab4: 14, Tab5: 15, content_panel_blink: 20, Picture_blade1: 41, Picture_blade2: 42, Picture_blade3: 43, Picture_blade4: 44, Picture_blade5: 45 }, DROP = /^(imgLogo|Tab6|blade_5_txt|LiveVisionEffectOverlay|OOBE_background|WingBoot\w+)$|Sounds$/;
 const nodes = [], tracks = [], keys = [], stops = [], visualAt = SKINS.map(() => new Map), roots = [];
 function visual(name, k) {                                                               // index of a look's own tree, made when first asked for
   const at = visualAt[k]; if (at.has(name)) return at.get(name); const V = skin[k][name] || k !== HUD && skin[0][name]; at.set(name, -1); if (!V) return -1; if (!skin[k][name]) { const i = visual0(name); at.set(name, i); return i; }
@@ -131,6 +131,7 @@ function control(name, node, e) {
 }
 for (const name of CONTROLS) { const k = name.startsWith('hud/') ? HUD : 0, id = name.replace('hud/', ''), e = skin[k][id]; if (!e) { console.log('no control', name); warned++; continue; } control(name, visual(id, k), e); }
 { const e = scene('xam/xam/hudbkgnd.xui', 'XuiScene'), all = []; (function look(q) { all.push(q); q.kids.forEach(look); })(e); const q = all.find(z => z.id === 'ErrorHUD'); q.show = true; q.pos = [0, 0, 0]; const i = nodes.length; nodes.push(null); fill(i, q, HUD, null, false); control('hud/ErrorHUD', i, q); }
+control('panel/2', visual('content_panel_2', 0), { frames: [], tl: [] });                    // the panel over the picture of a theme
 
 // parts of whole scenes: the gamer card's own drawing and its stars, and the panel beside the list of games
 const part = (e, id) => { let r; (function look(q) { if (q.id === id) r ??= q; q.kids.forEach(look); })(e); if (!r) throw Error('no part ' + id); return r; }, only = (e, ids) => ({ ...e, pos: [0, 0, 0], show: true, tl: [], frames: [], kids: e.kids.filter(q => ids.includes(q.id)) }), extra = (name, e, own) => { const i = nodes.length; nodes.push(null); fill(i, e, 0, null, own); control(name, i, { frames: [], tl: [] }); };

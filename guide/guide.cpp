@@ -13,7 +13,7 @@ static char HERE[200];                                                          
 static HRESULT (*loadVisual)(LPCWSTR, LPCWSTR); static void (*freeVisuals)(LPCWSTR); static HRESULT (*locator)(HANDLE, LPCWSTR, LPCWSTR, LPWSTR, DWORD); static BOOL (*uiActive)();
 struct Name { WORD length, room; const char* text; };
 struct Which { HANDLE root; Name* name; DWORD flags; }; struct Answer { LONG status; DWORD bytes; };
-extern "C" { LONG NtCreateFile(HANDLE* h, DWORD access, Which* w, Answer* a, LARGE_INTEGER* size, DWORD attributes, DWORD share, DWORD how, DWORD options); LONG NtReadFile(HANDLE h, HANDLE event, void* call, void* context, Answer* a, void* to, DWORD bytes, LARGE_INTEGER* at); }
+extern "C" { LONG NtCreateFile(HANDLE* h, DWORD access, Which* w, Answer* a, LARGE_INTEGER* size, DWORD attributes, DWORD share, DWORD how, DWORD options); LONG NtReadFile(HANDLE h, HANDLE event, void* call, void* context, Answer* a, void* to, DWORD bytes, LARGE_INTEGER* at); LONG NtWriteFile(HANDLE h, HANDLE event, void* call, void* context, Answer* a, const void* from, DWORD bytes, LARGE_INTEGER* at); void* ExAllocatePool(DWORD bytes); void ExFreePool(void* p); BOOL MmIsAddressValid(void* p); }
 __declspec(align(16)) static DWORD skinPack[0xD000], hudPack[0x9000], xamPack[0x4000], cardPack[0x2000], sharedPack[0xD000]; static DWORD skinBytes, hudBytes, xamBytes, cardBytes, sharedBytes;   // the packages of pages that are used all the time
 static DWORD bring(const char* file, void* to, DWORD room)                                // a package into memory; 0: missing, too large or not a package
 {
@@ -46,14 +46,16 @@ static const DWORD* box(const DWORD* p)
     DWORD* o = wipe(boxed, 204); const BYTE* s = (const BYTE*)p; BYTE* d = (BYTE*)o; if (p[2] != 1) { for (int i = 0; i < 131; i++) o[i] = p[i + 1]; o[1] = p[2] + 1; return o; }
     o[0] = p[1]; o[1] = 2; words(d + 8, s + 0xC, 32); words(d + 0x48, s + 0x62, 256); o[0x248 / 4] = p[0x364 / 4]; for (int i = 0; i < 3; i++) words(d + 0x24C + i * 64, s + 0x368 + i * 86, 32); for (int i = 0; i < 4; i++) o[0x30C / 4 + i] = p[0x46C / 4 + i]; return o;
 }
-static int hear(int m, DWORD* a, int b) { DWORD mine[5]; if (m == (int)0x80000004 && a[0] & 1 && a[1]) { for (int i = 0; i < 5; i++) mine[i] = a[i]; mine[1] = (DWORD)box((const DWORD*)a[1]); a = mine; } const int r = ((int (*)(int, DWORD*, int))0x913E4000)(m, a, b); if (m == (int)0x80000008 && r < 0) tests(); const DWORD k = seen.count; if (m != (int)0x80000009 && m != (int)0x8000000A || r < 0) if (k < 32) { seen.msg[0][k] = m; seen.msg[1][k] = r; seen.count++; } return r; }
+static void dressHud();
+static int hear(int m, DWORD* a, int b) { DWORD mine[5]; if (m == (int)0x80000004 && a[0] & 1 && a[1]) { for (int i = 0; i < 5; i++) mine[i] = a[i]; mine[1] = (DWORD)box((const DWORD*)a[1]); a = mine; } const int r = ((int (*)(int, DWORD*, int))0x913E4000)(m, a, b); if (m != (int)0x80000009 && m != (int)0x8000000A) dressHud(); if (m == (int)0x80000008 && r < 0) tests(); const DWORD k = seen.count; if (m != (int)0x80000009 && m != (int)0x8000000A || r < 0) if (k < 32) { seen.msg[0][k] = m; seen.msg[1][k] = r; seen.count++; } return r; }
 static int hex(WCHAR* o, int n, DWORD v) { bool on = false; for (int i = 28; i >= 0; i -= 4) { const int d = v >> i & 15; if (d || on || !i) { o[n++] = (WCHAR)(d < 10 ? '0' + d : 'A' + d - 10); on = true; } } return n; }
 static int add(WCHAR* o, int n, const WCHAR* s) { while (s && *s && n < 250) o[n++] = *s++; return n; }
 static HRESULT (*tellXui)(HXUIOBJ, XUIMessage*); static HXUIOBJ (*outer)(HXUIOBJ); static HRESULT (*child)(HXUIOBJ, LPCWSTR, HXUIOBJ*);
 extern "C" HRESULT APIENTRY XuiSendMessage(HXUIOBJ o, XUIMessage* m) { return tellXui(o, m); } extern "C" HXUIOBJ APIENTRY XuiGetOuter(HXUIOBJ o) { return outer ? outer(o) : o; }   // what the SDK's small functions are made of
+static void dress(DWORD user);
 static int hints(void** scene, const WCHAR** word)                                        // in the place of xam's own row of button hints: the four of the old frame, each at its own place. word: for A, B, X and Y
 {
-    static const WCHAR* const id[] = { L"Legend_A", L"Legend_B", L"Legend_X", L"Legend_Y" }; for (int i = 0; i < 4; i++) { HXUIOBJ o = NULL; if (FAILED(child((HXUIOBJ)scene[2], id[i], &o)) || !o) continue; const bool on = word[i] && *word[i]; XuiControlSetText(o, on ? word[i] : L""); XuiControlSetEnable(o, on); } return 0;
+    static const WCHAR* const id[] = { L"Legend_A", L"Legend_B", L"Legend_X", L"Legend_Y" }; dress(255); for (int i = 0; i < 4; i++) { HXUIOBJ o = NULL; if (FAILED(child((HXUIOBJ)scene[2], id[i], &o)) || !o) continue; const bool on = word[i] && *word[i]; XuiControlSetText(o, on ? word[i] : L""); XuiControlSetEnable(o, on); } return 0;
 }
 static int settled(const DWORD* scene) { return !(scene[18] & 3); }                      // a page is through with its movement when it is, whatever the pages inside it do: the rule the old programs were written for
 static DWORD (*nextProfile)(HANDLE, DWORD, void*, XOVERLAPPED*);
@@ -127,6 +129,48 @@ static int (*realScene)(const WCHAR*, const WCHAR*, void*, void**), (*realFirst)
 static int sceneSaid(const WCHAR* a, const WCHAR* b, void* c, void** d) { const int r = realScene(a, b, c, d); DbgPrint("GUIDE scene %S%S -> %08X\n", a ? a : L"", b ? b : L"", r); return r; }
 static int firstSaid(void* a, void* b, int c) { const int r = realFirst(a, b, c); DbgPrint("GUIDE first page -> %08X\n", r); return r; }
 #endif
+static void* xamCall(DWORD n);
+// The picture behind the Guide, which belongs to a theme: 6770 kept it for each user among the tiles of the profile (its number 450), here it is a file beside the pages, named after the profile
+static BYTE* tile; static DWORD tileBytes; static ULONGLONG tileOf; static bool tileNew; static HXUIOBJ tiled[2]; static DWORD tileUser = 255;
+static ULONGLONG whoIs(DWORD user) { static int (*f)(DWORD, DWORD, ULONGLONG*); if (!f) f = (int (*)(DWORD, DWORD, ULONGLONG*))xamCall(522); ULONGLONG x = 0; return user < 4 && f(user, 1, &x) >= 0 ? x : 0; }
+static HANDLE tileFile(ULONGLONG who, bool write)
+{
+    char path[256]; int n = 0; for (const char* c = HERE; *c; c++) path[n++] = *c; for (const char* c = "tile_"; *c; c++) path[n++] = *c; for (int i = 60; i >= 0; i -= 4) path[n++] = "0123456789ABCDEF"[(int)(who >> i) & 15]; for (const char* c = ".bin"; *c; c++) path[n++] = *c; path[n] = 0;
+    Name name = { (WORD)n, (WORD)(n + 1), path }; Which w = { NULL, &name, 0x40 }; Answer a = { 0, 0 }; HANDLE h = NULL; return NtCreateFile(&h, (write ? GENERIC_WRITE : GENERIC_READ) | SYNCHRONIZE, &w, &a, NULL, FILE_ATTRIBUTE_NORMAL, write ? 0 : FILE_SHARE_READ, write ? 5 : 1, 0x60) < 0 ? NULL : h;
+}
+static void newTile(BYTE* p, DWORD n) { static BYTE* before; if (before) ExFreePool(before); before = tile; tile = p; tileBytes = p ? n : 0; tileNew = true; }   // the one before stays a little longer: it may still be on screen
+static void readTile(ULONGLONG who)                                                      // a file is its length and then the picture, or the four bytes of a colour
+{
+    tileOf = who; BYTE* p = NULL; DWORD n = 0; if (HANDLE h = who ? tileFile(who, false) : NULL) { Answer a = { 0, 0 }; LARGE_INTEGER at; at.QuadPart = 0; if (NtReadFile(h, NULL, NULL, NULL, &a, &n, 4, &at) >= 0 && a.bytes == 4 && n >= 4 && n <= 2 << 20 && (p = (BYTE*)ExAllocatePool(n)) != NULL) { at.QuadPart = 4; if (NtReadFile(h, NULL, NULL, NULL, &a, p, n, &at) < 0 || a.bytes != n) { ExFreePool(p); p = NULL; } } NtClose(h); }
+    newTile(p, n);
+}
+static void dress(DWORD user)                                                            // in the thread of the Guide's pages
+{
+    if (user < 4) tileUser = user; const ULONGLONG who = whoIs(tileUser); if (who != tileOf) readTile(who); void* frame = *(void**)0x81AA2160; if (!frame || FAILED(result[0])) return;
+    static HRESULT (*below)(HXUIOBJ, LPCWSTR, HXUIOBJ*, int), (*visualOf)(HXUIOBJ, HXUIOBJ*), (*attach)(HXUIOBJ), (*texture)(HXUIOBJ, LPCWSTR), (*solid)(HXUIOBJ, int, DWORD, void*, int, float, const float*, const float*);
+    if (!solid) { below = (HRESULT (*)(HXUIOBJ, LPCWSTR, HXUIOBJ*, int))xamCall(2111); visualOf = (HRESULT (*)(HXUIOBJ, HXUIOBJ*))xamCall(917); attach = (HRESULT (*)(HXUIOBJ))xamCall(906); texture = (HRESULT (*)(HXUIOBJ, LPCWSTR))xamCall(912); solid = (HRESULT (*)(HXUIOBJ, int, DWORD, void*, int, float, const float*, const float*))xamCall(910); }
+    static const WCHAR* const id[2] = { L"graphic-base", L"graphic-base-error" }; for (int i = 0; i < 2; i++)
+    {
+        HXUIOBJ c = NULL, v = NULL, o = NULL; if (FAILED(below(((HXUIOBJ*)frame)[2], id[i], &c, 0)) || !c) continue; visualOf(c, &v); if (!v) { attach(c); visualOf(c, &v); } if (!v || FAILED(child(v, L"background", &o)) || !o || o == tiled[i] && !tileNew) continue;
+        HRESULT r; if (tile && tileBytes == 4) { const float one[2] = { 1, 1 }, zero[2] = { 0, 0 }; r = solid(o, 1, *(DWORD*)tile, NULL, 0, 0, one, zero); }
+        else
+        {
+            WCHAR s[96]; int n = add(s, 0, L"memory://"); n = hex(s, n, tile ? (DWORD)tile : (DWORD)skinPack); s[n++] = ','; n = hex(s, n, tile ? tileBytes : skinBytes); if (!tile) n = add(s, n, L"#glass.png"); s[n] = 0; r = texture(o, s);
+            BYTE* own = NULL; ((void (*)(HXUIOBJ, DWORD, BYTE**))0x817AE650)(o, *(DWORD*)0x81AC81F8, &own); if (own) *(DWORD*)(own + 156) = 4;   // it may have been one colour: back to a picture, the number has no function of its own
+        }
+        tiled[i] = o; DbgPrint("GUIDE background %d, user %d, %d bytes -> %08X\n", i, tileUser, tileBytes, r);
+    }
+    tileNew = false;
+}
+static void dressHud() { const DWORD at = 0x913F86E0; if (!hud || !MmIsAddressValid((void*)at)) return; const DWORD p = *(DWORD*)at; if (p && MmIsAddressValid((void*)(p + 72))) dress(*(DWORD*)(p + 72)); }   // for the user who opened the Guide
+static int background(DWORD user, int, const DWORD* p)                                   // number 450 of 6770. What: 0 the look's own, 5 the place of a picture, 6 a colour
+{
+    const ULONGLONG who = whoIs(user); if (!p || user > 3) return 0x80070057; BYTE* b = NULL; DWORD n = 0;
+    if (p[0] == 5) { static HRESULT (*all)(LPCWSTR, BYTE**, UINT*); static void (*let)(void*); if (!all) { all = (HRESULT (*)(LPCWSTR, BYTE**, UINT*))xamCall(914); let = (void (*)(void*))xamCall(874); } BYTE* t = NULL; UINT l = 0; const HRESULT r = all((LPCWSTR)p[1], &t, &l); if (FAILED(r)) return r; if (t && l > 4 && l <= 2 << 20 && (b = (BYTE*)ExAllocatePool(l)) != NULL) for (n = 0; n < l; n++) b[n] = t[n]; if (t) let(t); if (!b) return 0x8007000E; }
+    else if (p[0] == 6) { if ((b = (BYTE*)ExAllocatePool(4)) == NULL) return 0x8007000E; *(DWORD*)b = p[1]; n = 4; } else if (p[0]) return 0x80070057;
+    if (who) if (HANDLE h = tileFile(who, true)) { Answer a = { 0, 0 }; LARGE_INTEGER at; at.QuadPart = 0; if (b) { NtWriteFile(h, NULL, NULL, NULL, &a, &n, 4, &at); at.QuadPart = 4; NtWriteFile(h, NULL, NULL, NULL, &a, b, n, &at); } NtClose(h); }   // empty: the look's own
+    tileOf = who; newTile(b, n); dress(user); return 0;
+}
 static int none() { return 0; } static int failed() { return 0x80004005; }
 static void* xamCall(DWORD n) { HANDLE x = NULL; void* f = NULL; XexGetModuleHandle("xam.xex", &x); XexGetProcedureAddress(x, n, &f); return f; }
 static bool setting(DWORD user, DWORD id, DWORD* value)                                 // one number out of the profile, as 6770 read it
@@ -182,7 +226,7 @@ static bool isWord(const char* a, const char* b) { while (*a && *a == *b) { a++;
 static void gone(const char* n)                                                         // what 6770 called in xam and what xam no longer has: a call there lands nowhere
 {
     for (int i = 0; i < sizeof changed / sizeof changed[0]; i++) if (isWord(changed[i].who, n)) jump(changed[i].at, changed[i].to);
-    if (n[0] == 'h') { jump(0x913F52A0, messenger); jump(0x913F689C, failed); jump(0x913F6D9C, noMessenger); jump(0x913F732C, showsMessenger); jump(0x913F716C, failed); }      // picture of the banner, Messenger, friends from Messenger, fault of a device
+    if (n[0] == 'h') { jump(0x913F52A0, messenger); jump(0x913F689C, failed); jump(0x913F6D9C, noMessenger); jump(0x913F732C, showsMessenger); jump(0x913F716C, failed); jump(0x913F706C, background); }      // the last one: number 450, see background(); in the newer system it is XamTaskGetStatus, which takes the user's number for an address and brings the console down. Then: picture of the banner, Messenger, friends from Messenger, fault of a device
     if (n[0] == 'g') jump(0x9011C418, messenger); if (n[0] == 'v' && n[1] == 'k') jump(0x917DE6D8, messenger);
     if (n[0] == 'q') { jump(0x90112EE8, chats); jump(0x90112F28, toChat); jump(0x90112FD8, messenger); jump(0x9011471C, none); jump(0x9011482C, savesMessenger); jump(0x901147DC, none); jump(0x9011479C, failed); }
     if (n[0] == 'f' && n[1] == 'r') { jump(0x9012DAF0, messenger); jump(0x9012F0BC, dashContext); jump(0x9012F20C, noMessenger); jump(0x9012F57C, showMessenger); jump(0x9012F50C, showsMessenger); jump(0x9012F56C, savesMessenger); }

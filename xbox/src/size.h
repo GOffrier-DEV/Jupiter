@@ -8,3 +8,8 @@ static void pictureSize(unsigned w, unsigned h, bool wide, int& outW, int& outH)
     const float r = (float)w / h; const bool bars = !wide || (r > 1.55f && r < 1.72f);
     outW = (int)w & ~7; outH = (int)(bars ? w * 9 / 16 : h) & ~7;                         // whole blocks of 8 pixels, as copying out of the GPU's own memory wants it
 }
+// How high that picture stands on a screen the user has just switched to. Until the mode is saved the console still answers "wide" for the one before, so its word only counts where the size leaves it open: 480 lines
+static unsigned shownHeight(unsigned w, unsigned h, bool wide)
+{
+    const float r = (float)w / h; const bool full = r > 1.72f || (h <= 480 && wide); const unsigned part = w * 9 / 16; return full || part >= h ? h : part & ~1u;
+}

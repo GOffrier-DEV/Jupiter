@@ -144,24 +144,37 @@ enum { MODE_COUNT = sizeof kMode / sizeof *kMode };
 static DWORD slotOf() { const DWORD k = XGetAVPack ? XGetAVPack() : 99; sys::logf("MODE cable %u\n", k); return k == 4 || k == 8 ? 19 : k == 6 ? 21 : k == 0 || k == 3 ? 20 : 0; }
 static DWORD valueOf(const Mode& m) { return (DWORD)(WORD)m.w << 16 | (WORD)m.h; }
 static void screenNow(char (&s)[64]) { XVIDEO_MODE v; XGetVideoMode(&v); if (v.dwDisplayHeight == 480 && !v.fIsWideScreen) strcpy_s(s, "480p"); else if (v.dwDisplayHeight == 720 || v.dwDisplayHeight == 1080) sprintf_s(s, "%u%s", v.dwDisplayHeight, v.fIsInterlaced ? "i" : "p"); else sprintf_s(s, "%u x %u", v.dwDisplayWidth, v.dwDisplayHeight); }
-static struct { volatile LONG state; short w, h; BYTE timing; bool ok; } order_;          // from the worker to the render thread: 1 wanted, 2 done
+static struct { volatile LONG state; short w, h; BYTE timing; bool ok; } order_;          // from the worker to the render thread: 1 wanted, 3 which modes are there, 2 done
+static struct { short w, h; BYTE timing; } held; static bool takes[MODE_COUNT];           // held: the mode that is on without being the console's setting; takes: what the console accepts with this cable and screen
+// The kernel's own list of what can be shown now. Over HDMI it goes by what the screen says about itself (its EDID), over the other cables by what the cable carries. Seen in the kernel of 17559 (800C3948)
+struct Shown { WORD size, w, h, other; float hz; DWORD flags, clock; };                  // flags & 4: interlaced
+KRNL_PROC(624, DWORD, (BOOL (WINAPI* each)(const Shown*, void*), void* mine), VdEnumerateVideoModes);
+static Shown shown[96]; static int shownCount; static BOOL WINAPI listed(const Shown* p, void*) { if (shownCount < 96 && p->size >= sizeof(Shown) - 2) memcpy(&shown[shownCount++], p, sizeof(Shown) - 2); return TRUE; }
+static bool canShow(const Mode& m)
+{
+    for (int i = 0; i < shownCount; i++) { const Shown& q = shown[i]; if (q.hz < 58) continue; if (m.h == 480 && m.w == 640 ? q.h == 480 && (q.w == 640 || q.w == 720) && !(q.flags & 4) : q.w == m.w && q.h == abs(m.h) && (abs(m.h) != 1080 || (m.h > 0) == ((q.flags & 4) != 0))) return true; } return false;
+}
+static DWORD demand(short w, short h, BYTE timing) { Timing t = { sizeof(Timing) }; t.which = timing; return w ? VdSetDisplayModeOverride(w, abs(h), 59.94f, h == 1080 ? 1 : 2, &t) : VdSetDisplayModeOverride(0, 0, 0, 0, NULL); }
+static volatile DWORD moved;                                                            // when the resolution last changed; 0: never
 static void picture()                                                                    // the device for the mode the console has now; what Jupiter draws keeps its size, the console scales it
 {
-    XVIDEO_MODE v; XGetVideoMode(&v); const DWORD sw = v.dwDisplayWidth, sh = v.fIsWideScreen ? v.dwDisplayHeight : min(v.dwDisplayHeight, sw * 9 / 16) & ~1; dev->BlockUntilIdle(); D3DVIDEO_SCALER_PARAMETERS& k = pp.VideoScalerParameters; ZeroMemory(&k, sizeof k); k.ScalerSourceRect.x2 = outW; k.ScalerSourceRect.y2 = outH; k.ScaledOutputWidth = sw; k.ScaledOutputHeight = sh;
-    const HRESULT e = dev->Reset(&pp); dev->SetSwapMode(ahead); dev->SetSwapCallback(onSwap); sys::logf("MODE reset %08X: output %u x %u%s, %.2f Hz, picture %d x %d scaled to %u x %u\n", e, v.dwDisplayWidth, v.dwDisplayHeight, v.fIsInterlaced ? "i" : "p", v.RefreshRate, outW, outH, sw, sh);
+    XVIDEO_MODE v; XGetVideoMode(&v); const DWORD sw = v.dwDisplayWidth, sh = shownHeight(sw, v.dwDisplayHeight, v.fIsWideScreen != 0); moved = GetTickCount() | 1; dev->BlockUntilIdle(); D3DVIDEO_SCALER_PARAMETERS& k = pp.VideoScalerParameters; ZeroMemory(&k, sizeof k); k.ScalerSourceRect.x2 = outW; k.ScalerSourceRect.y2 = outH; k.ScaledOutputWidth = sw; k.ScaledOutputHeight = sh;
+    const HRESULT e = dev->Reset(&pp); dev->SetSwapMode(ahead = true); dev->SetSwapCallback(onSwap); sys::logf("MODE reset %08X: output %u x %u%s, %.2f Hz, picture %d x %d scaled to %u x %u\n", e, v.dwDisplayWidth, v.dwDisplayHeight, v.fIsInterlaced ? "i" : "p", v.RefreshRate, outW, outH, sw, sh);
 }
 static void frame()                                                                      // render thread, between two pictures
 {
-    if (order_.state != 1) return; __lwsync(); if (!order_.w) { VdSetDisplayModeOverride(0, 0, 0, 0, NULL); order_.ok = true; } else { Timing t = { sizeof(Timing) }; t.which = order_.timing; order_.ok = VdSetDisplayModeOverride(order_.w, abs(order_.h), 59.94f, order_.h == 1080 ? 1 : 2, &t) != 0; sys::logf("MODE %d x %d, timing %u: %s\n", order_.w, order_.h, t.which, order_.ok ? "taken" : "refused"); }
+    if (order_.state == 3) { shownCount = 0; if (VdEnumerateVideoModes) VdEnumerateVideoModes(listed, NULL); for (int i = 1; i < MODE_COUNT; i++) { takes[i] = demand(kMode[i].w, kMode[i].h, 0) != 0 && (!shownCount || canShow(kMode[i])); demand(0, 0, 0); if (takes[i]) sys::logf("MODE %s can be shown\n", kMode[i].name); } takes[0] = true; if (held.w) demand(held.w, held.h, held.timing); __lwsync(); order_.state = 2; return; }   // asking changes nothing on the screen: a mode counts when the device is reset
+    if (order_.state != 1) return; __lwsync(); order_.ok = demand(order_.w, order_.h, order_.timing) != 0 || !order_.w; if (order_.w) sys::logf("MODE %d x %d, timing %u: %s\n", order_.w, order_.h, order_.timing, order_.ok ? "taken" : "refused"); held.w = order_.ok ? order_.w : 0; held.h = order_.h; held.timing = order_.timing;
     if (order_.ok) picture(); __lwsync(); order_.state = 2;
 }
+static void ask() { order_.state = 3; while (order_.state != 2) Sleep(5); __lwsync(); order_.state = 0; }
 static bool screen(short w, short h, BYTE timing) { order_.w = w; order_.h = h; order_.timing = timing; __lwsync(); order_.state = 1; while (order_.state != 2) Sleep(5); __lwsync(); order_.state = 0; return order_.ok; }
 static bool pickMode(const Mode& m)                                                      // worker thread; false = nothing changed
 {
     const DWORD slot = slotOf(), value = valueOf(m), cable = XGetAVPack ? XGetAVPack() : 0; if (!slot || !VdSetDisplayModeOverride) return false; if (!m.w) { if (!put(USER, (WORD)slot, &value, 4)) return false; screen(0, 0, 0); return true; }   // optimal: what the screen itself asks for
     for (BYTE t = 0; t < (slot == 20 ? 1 : 16); t++)
     {
-        if (!screen(m.w, m.h, t)) break; if (shell::ask("Your display settings have changed. Do you want to keep the new settings? Without an answer the old ones come back.", "Yes, keep these settings", "No, try again", false, 10000))
+        if (!screen(m.w, m.h, t)) { if (!t) shell::toast("Your screen does not take this resolution"); break; } if (shell::ask("Your display settings have changed. Do you want to keep the new settings? Without an answer the old ones come back.", "Yes, keep these settings", "No, try again", false, 16000))
         {
             const int shift = (cable == 8 ? 4 : cable) * 2; DWORD all = number(43); if (t < 4) { all = all & ~(3u << shift) | (DWORD)t << shift; put(USER, 43, &all, 4); } const bool ok = put(USER, (WORD)slot, &value, 4); if (!ok) { screen(0, 0, 0); shell::toast("The console did not take this setting"); } return ok;
         }
@@ -181,7 +194,7 @@ static bool fill(Page& p)
     char s[64]; if (p.kind == MODES)
     {
         strcpy_s(p.title, "Screen Resolution"); strcpy_s(p.a, "Select"); strcpy_s(p.tip, "Pick what your screen can show. You are asked whether the picture is right before it is kept."); const DWORD slot = slotOf(), is = slot ? number((WORD)slot) : 0; const bool pc = slot != 20;
-        if (!slot) { strcpy_s(p.note, "Not with this cable"); return true; } for (int i = 0; i < MODE_COUNT; i++) { if (kMode[i].pc && !pc) continue; const bool me = is == valueOf(kMode[i]); if (me) p.start = (short)p.count; p.add(kMode[i].name, me ? "Current setting" : "")->id = 1000 + i; } return true;
+        if (!slot) { strcpy_s(p.note, "Not with this cable"); return true; } if (VdSetDisplayModeOverride) ask(); for (int i = 0; i < MODE_COUNT; i++) { if (kMode[i].pc && !pc) continue; const bool me = is == valueOf(kMode[i]); if (!takes[i] && !me) continue; if (me) p.start = (short)p.count; p.add(kMode[i].name, me ? "Current setting" : "")->id = 1000 + i; } return true;
     }
     if (p.kind == VISION) { strcpy_s(p.title, "Xbox LIVE Vision"); strcpy_s(p.a, "Select"); for (int i = BRIGHT; i < LAST; i++) choices(p, i); return true; }
     if (p.kind < DISPLAY || p.kind >= LAST) return false; strcpy_s(p.a, "Select");

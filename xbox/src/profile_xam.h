@@ -147,10 +147,11 @@ struct Player { XUID xuid; DWORD users, title, when, more; char name[16]; BYTE r
 typedef char checkPlayer[sizeof(Player) == 48 ? 1 : -1];
 static DWORD players(DWORD u, Player* to, int cap, int& n) { n = 0; XAM_PROC(777, DWORD, (DWORD user, DWORD first, DWORD items, DWORD* bytes, HANDLE* h), make); HANDLE h; DWORD cb; if (!make) return ERROR_NOT_SUPPORTED; const DWORD e = make(u, 0, cap, &cb, &h); return e ? e : list(h, cb, to, cap, n, 5000, NULL); }
 
+static volatile int onDevices = -1;                                                       // how many profiles there are, from the last look; -1: not looked yet
 static int profiles(XPROFILE_ON_DISK* to, int cap)                                       // every profile on every device, each once
 {
     XAM_PROC(561, DWORD, (DWORD device, HANDLE* h), make); XAM_PROC(562, DWORD, (HANDLE, DWORD, XPROFILE_ON_DISK*, XOVERLAPPED*), next); HANDLE h; int n = 0; if (!make || !next || make(0, &h)) return -1;
-    static XPROFILE_ON_DISK p; while (n < cap && !next(h, 0, &p, NULL)) { bool have = false; for (int i = 0; i < n; i++) if (to[i].xuid == p.xuid) have = true; if (!have) to[n++] = p; } CloseHandle(h); return n;
+    static XPROFILE_ON_DISK p; while (n < cap && !next(h, 0, &p, NULL)) { bool have = false; for (int i = 0; i < n; i++) if (to[i].xuid == p.xuid) have = true; if (!have) to[n++] = p; } CloseHandle(h); onDevices = n; return n;
 }
 
 static bool titleName(DWORD title, char* to, int cap) { WCHAR w[24] = { 0 }; DWORD n = 23; to[0] = 0; XAM_PROC(694, DWORD, (DWORD, WCHAR*, DWORD*), get); if (!title || !get || get(title, w, &n) || !w[0]) return false; w[23] = 0; narrow(to, cap, w); return true; }

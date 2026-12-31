@@ -57,6 +57,8 @@ The same page has search, play lists, favourites, ratings, recently added and mo
 
 Jupiter can look like the first Xbox 360 dashboard, the "Blades" of system version 6770: its blades, pages, music player, message pop-ups and sounds, and its old Guide. **None of its files are in this repository or in a release**, because they belong to Microsoft. Without them this look isn't offered, and Jupiter stays as it is.
 
+Official Xbox 360 themes work in it: choose one in the old Guide, and its pictures lie behind the blades.
+
 - [One command](guide/README.md#making-the-files) makes all of them from your own copy of 6770, in about a minute.
 - [The old Guide](guide/README.md) works on system version 17559 only, and a restart brings the console's own Guide back.
 - With the files in `media`, choose the look under **System > Dashboard settings > Look**.
@@ -115,7 +117,7 @@ You need Windows, the Xbox 360 SDK (21256) with `XEDK` set, and nothing else for
 ```powershell
 cd xbox
 .\build.ps1                          # build\jupiter.xex and build\media
-.\release.ps1 -Version 1.6.2         # clean build and build\Jupiter-1.6.2.zip, with the Navidrome plugin, and the FFmpeg plugin if it has been built
+.\release.ps1 -Version 1.6.3         # clean build and build\Jupiter-1.6.3.zip, with the Navidrome plugin, and the FFmpeg plugin if it has been built
 ..\presence\build.ps1               # build\presence.xex, the part that talks to Discord; needs Node.js and git the first time
 .\deploy.ps1 -Console <address>      # copies it to a console running XBDM
 ```

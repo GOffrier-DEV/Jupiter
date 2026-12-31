@@ -59,7 +59,7 @@ static Seen seen(const Mx& m) { Seen g; for (int i = 0; i < 3; i++) { const floa
 static hud::P2 at(const Seen& g, float x, float y) { const float w = 1 / max(.02f, g.w[0] * x + g.w[1] * y + g.w[2]); const hud::P2 p = { (g.x[0] * x + g.x[1] * y + g.x[2]) * w, (g.y[0] * x + g.y[1] * y + g.y[2]) * w }; return p; }
 
 // ---- what gets drawn, in order: shapes one by one, letters and pictures in runs of hud.h's vertices
-struct Item { int shape, blend, sheet; UINT first; D3DTexture* ramp; float v[24], p[8]; };   // shape -1: a run that starts at vertex "first"; sheet 0 letters only, 1 pictures of hud.h, 2 our own, 3 the background
+struct Item { int shape, blend, sheet; UINT first; D3DTexture* ramp; float v[24], p[8]; };   // shape -1: a run that starts at vertex "first"; sheet 0 letters only, 1 pictures of hud.h, 2 our own, 3 the background, 4 to 8 see draw(), 9 to 12 the pictures of a theme
 static Item item[ITEMS]; static int items; static BYTE* livelyAt; static int livelyPitch, livelyRows, livelyNow;
 static bool run(int which)                                                               // before letters or pictures are added
 {
@@ -122,10 +122,11 @@ static void softly()
 {
     if (softEnd || !items || items >= ITEMS) return; for (int i = 0; i < items; i++) if (item[i].shape < 0) return; softEnd = items; Item& o = item[items++]; o.shape = -1; o.sheet = 3; o.first = hud::used; if (!hud::room()) return; const DWORD c = 0xffffffff; hud::put(0, 0, 0, 0, c, 0, 2); hud::put(W, 0, 1, 0, c, 0, 2); hud::put(W, H, 1, 1, c, 0, 2); hud::put(0, H, 0, 1, c, 0, 2);
 }
+static int panelToo = -1; static bool walled;                                             // the panel for a theme with pictures, another drawing than the plain one; walled: use it
 static DWORD quarters = 15;                                                               // which parts of the ring in a message are lit: one for each player
 static void walk(const Node& n, const Mx& parent, float op, int blend, float clock, float inner, float dw, float dh)   // clock: the time its own movements go by; inner: that of its children, below 0 = runs by itself; dw, dh: how much larger than drawn the parent is
 {
-    if (n.tag > 30 && !(quarters >> (n.tag - 31) & 1)) return; float v[4], w = n.w, h = n.h, a = n.op, pos[3], sc[3], rot[4], piv[3], color[4], ft[2] = { n.ft[0], n.ft[1] }, fs[2] = { n.fs[0], n.fs[1] }, fr = n.fr; memcpy(pos, n.pos, 12); memcpy(sc, n.scale, 12); memcpy(rot, n.rot, 16); memcpy(piv, n.piv, 12); memcpy(color, n.color, 16); bool show = n.show != 0, colours = false; int visual = n.visual, pic = n.icon; Stop s[16];
+    if (n.tag > 30 && n.tag < 40 && !(quarters >> (n.tag - 31) & 1)) return; float v[4], w = n.w, h = n.h, a = n.op, pos[3], sc[3], rot[4], piv[3], color[4], ft[2] = { n.ft[0], n.ft[1] }, fs[2] = { n.fs[0], n.fs[1] }, fr = n.fr; memcpy(pos, n.pos, 12); memcpy(sc, n.scale, 12); memcpy(rot, n.rot, 16); memcpy(piv, n.piv, 12); memcpy(color, n.color, 16); bool show = n.show != 0, colours = false; int visual = n.visual, pic = n.icon; Stop s[16];
     for (int i = 0; i < n.tracks; i++)
     {
         const Track& t = track[n.track + i]; value(t, clock, v); if (t.id >= STOP_COLOR) { if (!colours) { colours = true; memcpy(s, stop_ + n.stop, n.stops * sizeof(Stop)); } if (t.id < STOP_PLACE) memcpy(s[t.id - STOP_COLOR].c, v, 16); else s[t.id - STOP_PLACE].p = v[0]; continue; }
@@ -133,7 +134,11 @@ static void walk(const Node& n, const Mx& parent, float op, int blend, float clo
             case VISUAL: visual = (int)v[0]; break; case FILL_SCALE: fs[0] = v[0]; fs[1] = v[1]; break; case FILL_ROTATION: fr = v[0]; break; case FILL_MOVE: ft[0] = v[0]; ft[1] = v[1]; break; case COLOR: memcpy(color, v, 16); break; case PICTURE: pic = (int)v[0]; break; }
     }
     if (!show || (op *= a) <= .002f) return; if (n.own || (n.anchor & 5) == 5) w += dw; else if ((n.anchor & 5) == 4) pos[0] += dw; if (n.own || (n.anchor & 10) == 10) h += dh; else if ((n.anchor & 10) == 8) pos[1] += dh; if (n.blend) blend = n.blend;
-    const Mx m = local(pos, sc, rot, piv) * parent; if (n.tag > 10 && n.tag < 20) { page(n.tag - 11, m, op); return; } if (n.tag == 20) softly();
+    const Mx m = local(pos, sc, rot, piv) * parent; if (n.tag > 10 && n.tag < 20) { page(n.tag - 11, m, op); return; } if (n.tag == 20) { softly(); if (walled && panelToo >= 0) visual = panelToo; }
+    if (n.tag > 40)                                                                      // the picture of a theme behind this blade: as large as fits, in the middle, never out of proportion. One of 1280 x 720 left a strip free above and below, which televisions of that time cut off; it gets 678 high, just enough for the whole screen
+    {
+        const int i = theme::at(n.tag - 41); if (i < 0) return; softly(); float k = min(w / theme::now.w[i], h / theme::now.h[i]); if (theme::now.h[i] * k > 600) k = max(k, 678.0f / theme::now.h[i]); const float pw = theme::now.w[i] * k, ph = theme::now.h[i] * k; if (run(9 + i)) patch(seen(m), (w - pw) / 2, (h - ph) / 2, pw, ph, 0, 0, 1, 1, hud::shade(0xffffff, op), 0, 2); return;
+    }
     if (n.shape >= 0 && items < ITEMS)
     {
         Item& o = item[items++]; const Seen g = seen(m); const float kx = w / n.nat[0], ky = h / n.nat[1], cs = cosf(fr * .01745329f), sn = sinf(fr * .01745329f); ZeroMemory(o.v, sizeof o.v); o.shape = n.shape; o.blend = blend; o.ramp = ramps; float row = (float)n.ramp, rows = (float)head[11];
@@ -217,11 +222,11 @@ static void collect()                                                           
 {
     learn(); const bool in = hasCard(*shell::stack[3][0]); for (int b = 0; b < BLADES; b++) menu_[b].n = 0; own_.n = 0; Menu &shop = menu_[0], &live = menu_[1], &play = menu_[2], &media = menu_[3], &sys = menu_[4];
     for (int i = 0; i < market::ROOTS; i++) entry(shop, 0, market::kList[i], 1, market::kList[i]); entry(shop, 0, "Redeem Code", 1, "Redeem Code"); entry(shop, 0, "Active Downloads", 1, "Active Downloads"); entry(shop, 0, "Account Management", 3, "Account settings");
-    if (!in) entry(play, 2, "Create Gamer Profile", 3, "Create profile"); entry(play, 2, "Games Library", 0, "All games"); if (in) { entry(play, 2, "Achievements", 3, "Achievements"); entry(play, 2, "Played Games", 3, "Achievements"); }
+    const bool soon = !in && signin::underWay(); if (!in && !soon) entry(play, 2, "Create Gamer Profile", 3, "Create profile"); entry(play, 2, "Games Library", 0, "All games"); if (in) { entry(play, 2, "Achievements", 3, "Achievements"); entry(play, 2, "Played Games", 3, "Achievements"); }
     entry(media, 3, "Music", 2, "Music"); entry(media, 3, "Pictures", 2, "Pictures"); entry(media, 3, "Videos", 2, "Films");
     entry(sys, 4, "Console Settings", 4, "Console settings"); entry(sys, 4, "Family Settings", 4, "Family settings", "Opens the stock dashboard."); entry(sys, 4, "Memory", 4, "Storage"); entry(sys, 4, "Network Settings", 4, "Network"); entry(sys, 4, "Computers", 2, "Network share"); entry(sys, 4, "Xbox LIVE Vision", 4, "Xbox LIVE Vision", "Settings of the camera.");
     const bool local = rowOf(3, "Join Xbox LIVE") >= 0, off = rowOf(3, "Connect to Xbox LIVE") >= 0; letters_ = -1;
-    if (!in) { entry(live, 1, "Join Xbox LIVE", 3, "Create profile"); entry(live, 1, "Recover Gamertag", 3, "Sign in"); } else if (local) entry(live, 1, "Join Xbox LIVE", 3, "Join Xbox LIVE"); else if (off) entry(live, 1, "Connect to Xbox LIVE", 3, "Connect to Xbox LIVE");
+    if (soon) ; else if (!in) { entry(live, 1, "Join Xbox LIVE", 3, "Create profile"); entry(live, 1, "Recover Gamertag", 3, "Sign in"); } else if (local) entry(live, 1, "Join Xbox LIVE", 3, "Join Xbox LIVE"); else if (off) entry(live, 1, "Connect to Xbox LIVE", 3, "Connect to Xbox LIVE");
     else { entry(live, 1, "Messages", 3, "Messages"); entry(live, 1, "Friends", 3, "Friends"); HANDLE old = NULL; if (!XexGetModuleHandle("guide.xex", &old) && old) entry(live, 1, "Chat and IM", 3, NULL, "Talk to your friends in private chat channels."); const int r = rowOf(3, "Messages"); if (r >= 0 && shell::stack[3][0]->rows[r].detail[0]) letters_ = atoi(shell::stack[3][0]->rows[r].detail); }
     rest(4, "Dashboard settings"); rest(4, "Discord"); rest(1); rest(2); rest(3); rest(4);
     if (own_.n) { Entry& e = sys.e[sys.n++]; e.name = "Jupiter"; e.text = "Homebrew, plugins, Discord and everything else the old dashboard did not have."; e.icon = icon("ico_32x_systemset"); e.tab = 4; e.row = -3; } subAt = max(0, min(subAt, own_.n - 1));
@@ -265,7 +270,7 @@ static Mark pickMark[BLADES];
 static void card(const Mx& m, float op, bool focus, int b)                                      // the gamer card on the first page of four blades
 {
     const Page& p = *shell::stack[3][0]; const bool in = hasCard(p); float t = 0; const char* s = stateOf(pickMark[b], -1, t, focus || pickMark[b].sel != -1); const Mx c = moved(0, -6, m); control("btn_Gamercard", s, t, m, op, 0, -6, 339, 129); const Seen g = seen(c);
-    if (!in) { char found[64] = "Create Gamer Profile"; const int n = p.count ? atoi(p.rows[0].detail) : 0; if (n > 0) sprintf_s(found, n == 1 ? "%d Profile Found" : "%d Profiles Found", n); label("Label_MetaHead_1line", "Sign In", c, op, -1, 0, 345, 47); picture(g, 12, 43, 64, 64, icon("ico_64x_defaultpicture"), -1, op); label("Label_Body_1line", p.count ? found : "", c, op, 77, 52, 270, 35); return; }
+    if (!in) { char found[64] = "Create Gamer Profile"; const int n = prof::onDevices; if (signin::underWay()) strcpy_s(found, "Signing in"); else if (n > 0) sprintf_s(found, n == 1 ? "%d Profile Found" : "%d Profiles Found", n); label("Label_MetaHead_1line", "Sign In", c, op, -1, 0, 345, 47); picture(g, 12, 43, 64, 64, icon("ico_64x_defaultpicture"), -1, op); label("Label_Body_1line", p.count ? found : "", c, op, 77, 52, 270, 35); return; }
     const Row& r = p.rows[0]; const float gone = -81; const bool live = tab_profile::zone > 0; char score[24] = ""; const char* q = strstr(r.detail, " G"); if (q && q - r.detail < 20) { int n = 0; for (const char* z = r.detail; z < q; z++) if (*z >= '0' && *z <= '9') score[n++] = *z; score[n] = 0; }   // the card was drawn 426 wide, what hangs on its right side moves along
     control(live ? "card/face" : "card/off", "Normal", 0, c, op, 0, 0, 345, 0); label("Label_MetaHead_1line", r.name, c, op, live ? 7.0f : 1, live ? -2.0f : -3, 300, 35); picture(g, 16, 51, 64, 64, icon("ico_64x_defaultpicture"), r.image, op); picture(g, 87.7f, 67.7f, 32, 32, icon("gscore"), -1, op); label("Label_GCard", "amerscore", c, op, 111.5f, 65, 250, 47); label("Label_BodyRight", score, c, op, 120, 65, 292 + gone, 40);
     if (live)
@@ -556,7 +561,7 @@ static void build(const Frame& f)
     if (deep.depth && (deep.tab != t || deep.depth != d)) { if ((deep.out += dt * 60 / 5) >= 1) deep.depth = 0; } else { deep.out = 0; deep.since += dt; } plan(dt, want, d > 0); if (!deep.depth && opened && !playing && want == at_ && d) { deep.tab = t; deep.depth = d; deep.since = 0; deep.out = 0; mark_[WORLDS].rows = NULL; }
     hint[WORLDS].t += dt; for (int i = 0; i < WORLDS; i++) { hint[i].t += dt; Mark& k = pickMark[i]; if (k.sel != pick_[i]) { k.was = k.sel; k.sel = pick_[i]; k.since = 0; } else k.since += dt; } if (deep.depth == SUB) { if (mark_[WORLDS].rows == NULL && !deep.since) { subMark.sel = subAt; subMark.was = -1; subMark.since = 9; } if (subMark.sel != subAt) { subMark.was = subMark.sel; subMark.sel = subAt; subMark.since = 0; } else subMark.since += dt; hud::ROWS = 9; } else if (deep.depth) { const Page& p = *shell::stack[deep.tab][deep.depth]; if (p.count) { follow(mark_[WORLDS], p, shell::chosen[deep.tab][deep.depth], dt); hud::ROWS = grid(deep.tab, p) ? CELLS : shelf(deep.tab, p) ? 8 : rich(p) ? 6 : 9; } } else hud::ROWS = t == 4 ? 9 : 5;
     livelyNow = (livelyNow + 1) % 3; livelyRows = 0; D3DLOCKED_RECT r; livelyAt = NULL; if (SUCCEEDED(lively[livelyNow]->LockRect(0, &r, NULL, 0))) { livelyAt = (BYTE*)r.pBits; livelyPitch = r.Pitch; }
-    view = kDash; walk(node[head[max(1, min(3, settings::now.skin))]], kNone, 1, 1, 0, frame_, 0, 0); if (deep.depth) { const float op = sat((deep.since * 60 - 13) / 17) * (1 - sat(deep.out)); if (deep.depth == SUB) jupiter(kNone, op); else inside(deep.tab, deep.depth, kNone, op); }
+    { static const Control* c = find("panel/2"); panelToo = c ? c->node : -1; walled = theme::now.n > 0 && at_ != 0; } view = kDash; walk(node[head[max(1, min(3, settings::now.skin))]], kNone, 1, 1, 0, frame_, 0, 0); if (deep.depth) { const float op = sat((deep.since * 60 - 13) / 17) * (1 - sat(deep.out)); if (deep.depth == SUB) jupiter(kNone, op); else inside(deep.tab, deep.depth, kNone, op); }
     box(dt); static LONG said = shell::toastLine.serial; static bool away, ready_; if (!ready_) { ready_ = true; popUp(NULL); } if (said != hud::s.toastSerial) { said = hud::s.toastSerial; away = popUp(hud::s.toastText); } if (!away && hud::s.toast > 0 && hud::s.toastText[0]) { view = kHud; const bool here = hud::s.toastFor > 0; static bool was; static float since; if (here != was) { was = here; since = 0; } since += dt; Fill q(hud::s.toastText); quarters = prof::user < 4 ? 1 << prof::user : 15; control("hud/scr_Notification", here ? "TransTo" : "TransFrom", since, kNone, 1, 504, 620, 361, 61, q); view = kDash; }
     sheetOver(0, hud::s.gone); if (livelyAt) lively[livelyNow]->UnlockRect(0); livelyAt = NULL;
 #ifdef TEST_FAKE
@@ -576,7 +581,7 @@ static void draw(const Frame&)
         if (o.shape < 0)
         {
             UINT end = hud::drawn; for (int k = i + 1; k < items; k++) if (item[k].shape < 0) { end = item[k].first; break; } if (end <= o.first) continue; if (kind != 0) { hud::bind(); kind = 0; pics = -1; ramp = NULL; } if (blend != 0) { dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA); dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA); dev->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD); blend = 0; }
-            if (pics != o.sheet) dev->SetTexture(1, o.sheet == 8 ? neon_visual::small_ : o.sheet >= 4 ? market::art[(o.sheet - 4) / 2].tex[o.sheet & 1] : o.sheet == 2 ? sheet : hud::sheet); pics = o.sheet; dev->DrawPrimitive(D3DPT_QUADLIST, o.first, (end - o.first) / 4); continue;
+            if (pics != o.sheet) dev->SetTexture(1, o.sheet >= 9 ? theme::now.tex[o.sheet - 9] : o.sheet == 8 ? neon_visual::small_ : o.sheet >= 4 ? market::art[(o.sheet - 4) / 2].tex[o.sheet & 1] : o.sheet == 2 ? sheet : hud::sheet); pics = o.sheet; dev->DrawPrimitive(D3DPT_QUADLIST, o.first, (end - o.first) / 4); continue;
         }
         if (kind != 1) { dev->SetVertexDeclaration(decl); dev->SetStreamSource(0, vb, 0, 28); dev->SetIndices(ib); dev->SetVertexShader(vs); dev->SetPixelShader(ps); kind = 1; ramp = NULL; } if (ramp != o.ramp) dev->SetTexture(0, ramp = o.ramp);
         if (blend != o.blend)                                                            // the colours arrive multiplied with their opacity
