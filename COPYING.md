@@ -19,6 +19,7 @@ libraries themselves.
 | [FriBidi](https://github.com/fribidi/fribidi) 1.0.18, only in the FFmpeg plugin | same | [LGPL-2.1-or-later](licenses/FriBidi.txt) |
 | [HarfBuzz](https://github.com/harfbuzz/harfbuzz) 15.2.0, only in the FFmpeg plugin | same | [MIT, the old style](licenses/HarfBuzz.txt) |
 | [libunibreak](https://github.com/adah1972/libunibreak) 8.0.1, only in the FFmpeg plugin | same | [zlib](licenses/libunibreak.txt) |
+| [XUIHelper](https://github.com/SGCSam/XUIHelper) at commit c0d0830, only to make the Blades files | fetched and built by `guide/convert/convert.mjs`; our changes to it are `guide/convert/xuihelper.patch` | GPL-3.0, the patch too. It is a separate program and not part of Jupiter |
 | [BearSSL](https://bearssl.org) at commit 7bea48e, in `presence.xex` and the Navidrome plugin | fetched by `presence/fetch.mjs`, unchanged | [MIT](licenses/BearSSL.txt) |
 | [Oxanium](https://github.com/sevmeyer/oxanium) font | `xbox/media/hud.bin`, `examples/shared/fonts.css` | [SIL OFL 1.1](licenses/Oxanium-OFL.txt) |
 | Saira Condensed font | `examples/shared/fonts.css` | [SIL OFL 1.1](licenses/SairaCondensed-OFL.txt) |

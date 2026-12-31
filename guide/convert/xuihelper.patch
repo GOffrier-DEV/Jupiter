@@ -1,0 +1,154 @@
+diff --git a/XUIHelper.Core/Assets/Extensions/V5/9199SceneElements.xml b/XUIHelper.Core/Assets/Extensions/V5/9199SceneElements.xml
+index 41d8d15..975ddb1 100644
+--- a/XUIHelper.Core/Assets/Extensions/V5/9199SceneElements.xml
++++ b/XUIHelper.Core/Assets/Extensions/V5/9199SceneElements.xml
+@@ -18,6 +18,9 @@
+     <PropDef Name="DescriptionTexts" Type="string" />
+     <PropDef Name="MetapaneSceneOverrides" Type="string" />
+   </XUIClass>
++  <XUIClass Name="XuiBOTDOfflineScene" BaseClassName="XuiScene" Icon="Images/HUDScene.bmp" Description="banner">
++    <PropDef Id="190" Name="BannerUnused" Type="string"><DefaultVal></DefaultVal></PropDef>
++  </XUIClass>
+   <XUIClass Name="HUDScene" BaseClassName="XuiScene" Icon="Images/HUDScene.bmp" Description="HUDScene">
+     <PropDef Id="182" Editor="HudOpenTypeEditor" Name="OpenType" Type="unsigned">
+       <DefaultVal>0</DefaultVal>
+diff --git a/XUIHelper.Core/Extensions/ListExtensions.cs b/XUIHelper.Core/Extensions/ListExtensions.cs
+index 3881a52..fe7e69e 100644
+--- a/XUIHelper.Core/Extensions/ListExtensions.cs
++++ b/XUIHelper.Core/Extensions/ListExtensions.cs
+@@ -11,7 +11,7 @@ namespace XUIHelper.Core.Extensions
+     {
+         public static int GetSequenceIndex(this IList list, IList other, int startingIndex = 0)
+         {
+-            for(int i = startingIndex; i < list.Count; i++)
++            for(int i = startingIndex; i + other.Count <= list.Count; i++)
+             {
+                 int matchingCount = 0;
+                 for(int j = 0; j < other.Count; j++)
+diff --git a/XUIHelper.Core/XUI/Versions/V12/XUI12ReadExtensions.cs b/XUIHelper.Core/XUI/Versions/V12/XUI12ReadExtensions.cs
+index d40f8b4..57ccc26 100644
+--- a/XUIHelper.Core/XUI/Versions/V12/XUI12ReadExtensions.cs
++++ b/XUIHelper.Core/XUI/Versions/V12/XUI12ReadExtensions.cs
+@@ -178,7 +178,7 @@ namespace XUIHelper.Core
+                 }
+ 
+                 xui.Logger?.Here().Verbose("Converting {0} for string property {1}.", element.Value, propertyDefinition.Name);
+-                return Convert.ToString(element.Value);
++                return new string(element.Value.Select(c => c >= 0xE100 && c < 0xE120 ? (char)(c - 0xE100) : c).ToArray());
+             }
+             catch (Exception ex)
+             {
+diff --git a/XUIHelper.Core/XUI/Versions/V12/XUI12WriteExtensions.cs b/XUIHelper.Core/XUI/Versions/V12/XUI12WriteExtensions.cs
+index d895706..5875ef4 100644
+--- a/XUIHelper.Core/XUI/Versions/V12/XUI12WriteExtensions.cs
++++ b/XUIHelper.Core/XUI/Versions/V12/XUI12WriteExtensions.cs
+@@ -218,7 +218,7 @@ namespace XUIHelper.Core
+                 XElement retElement = new XElement(propertyDefinition.Name);
+ 
+                 xui.Logger?.Here().Verbose("Writing string property {0} with value {1}", propertyDefinition.Name, val);
+-                retElement.Value = ((string)val).ToString();
++                retElement.Value = new string(((string)val).Select(c => c < 32 && c != 9 && c != 10 && c != 13 ? (char)(c + 0xE100) : c).ToArray()); // control characters travel as private ones
+                 return retElement;
+             }
+             catch (Exception ex)
+diff --git a/XUIHelper.Core/XUI/XUI.cs b/XUIHelper.Core/XUI/XUI.cs
+index 446453f..ab91159 100644
+--- a/XUIHelper.Core/XUI/XUI.cs
++++ b/XUIHelper.Core/XUI/XUI.cs
+@@ -237,6 +237,7 @@ namespace XUIHelper.Core
+                 XDocument document = new XDocument(rootElement);
+                 XmlWriterSettings writerSettings = new XmlWriterSettings();
+                 writerSettings.Async = true;
++                writerSettings.CheckCharacters = false; // some pages hold control characters in their texts
+                 writerSettings.OmitXmlDeclaration = true;
+                 writerSettings.Indent = true;
+                 writerSettings.IndentChars = "";
+@@ -281,7 +282,7 @@ namespace XUIHelper.Core
+                             return null;
+                         }
+ 
+-                        Logger?.Here().Verbose("Wrote property {0} as {1}.", childProperty.PropertyDefinition.Name, string.Join("\n", thisPropertyElements));
++                        Logger?.Here().Verbose("Wrote property {0} as {1}.", childProperty.PropertyDefinition.Name, "(not listed)");
+ 
+                         foreach(XElement propertyElement in thisPropertyElements)
+                         {
+diff --git a/XUIHelper.Core/XUR/Interfaces/Sections/INAMESection.cs b/XUIHelper.Core/XUR/Interfaces/Sections/INAMESection.cs
+index f8b45cd..f27f310 100644
+--- a/XUIHelper.Core/XUR/Interfaces/Sections/INAMESection.cs
++++ b/XUIHelper.Core/XUR/Interfaces/Sections/INAMESection.cs
+@@ -18,6 +18,7 @@ namespace XUIHelper.Core
+ 
+         public int? TryGetBaseIndex(List<XUNamedFrame> frames, ILogger? logger = null)
+         {
++            { int first = NamedFrames.GetSequenceIndex(frames, 0); if (first != -1) return first; }
+             int indexToCheck = 0;
+             int foundBaseIndex = -1;
+ 
+diff --git a/XUIHelper.Core/XUR/V8/Sections/NAME8Section.cs b/XUIHelper.Core/XUR/V8/Sections/NAME8Section.cs
+index 2c788c9..a9550fe 100644
+--- a/XUIHelper.Core/XUR/V8/Sections/NAME8Section.cs
++++ b/XUIHelper.Core/XUR/V8/Sections/NAME8Section.cs
+@@ -121,7 +121,7 @@ namespace XUIHelper.Core
+                 HandledBaseIndexes.Clear();
+ 
+                 xur.Logger?.Here().Verbose("Building NAME8 named frames.");
+-                HashSet<XUNamedFrame> builtNamedFrames = new HashSet<XUNamedFrame>();
++                List<XUNamedFrame> builtNamedFrames = new List<XUNamedFrame>();
+ 
+                 if (!TryBuildNamedFramesFromObject(xur, xuObject, ref builtNamedFrames))
+                 {
+@@ -141,7 +141,7 @@ namespace XUIHelper.Core
+             }
+         }
+ 
+-        private bool TryBuildNamedFramesFromObject(IXUR xur, XUObject xuObject, ref HashSet<XUNamedFrame> builtNamedFrames)
++        private bool TryBuildNamedFramesFromObject(IXUR xur, XUObject xuObject, ref List<XUNamedFrame> builtNamedFrames)
+         {
+             try
+             {
+@@ -154,14 +154,7 @@ namespace XUIHelper.Core
+                     }
+                 }
+ 
+-                foreach(XUNamedFrame namedFrame in xuObject.NamedFrames)
+-                {
+-                    if(builtNamedFrames.Add(namedFrame))
+-                    {
+-                        xur.Logger?.Here().Verbose("Added named frame {0}", namedFrame);
+-                    }
+-                }
+-
++                if (xuObject.NamedFrames.Count > 0 && builtNamedFrames.GetSequenceIndex(xuObject.NamedFrames) == -1) builtNamedFrames.AddRange(xuObject.NamedFrames);
+                 return true;
+             }
+             catch (Exception ex)
+diff --git a/XUIHelper.Core/XUR/V8/XUR8WriteExtensions.cs b/XUIHelper.Core/XUR/V8/XUR8WriteExtensions.cs
+index 7e8331f..c35ba27 100644
+--- a/XUIHelper.Core/XUR/V8/XUR8WriteExtensions.cs
++++ b/XUIHelper.Core/XUR/V8/XUR8WriteExtensions.cs
+@@ -324,7 +324,7 @@ namespace XUIHelper.Core
+                 int childCompoundPropertiesCount = 0;
+                 foreach(XUProperty childObjectProperty in objectProperties)
+                 {
+-                    childCompoundPropertiesCount += childObjectProperty.GetCompoundPropertiesCount();
++                    if (!(childObjectProperty.Value is List<XUProperty> known && xur.CompoundPropertyDatas.TryGetPropertiesListIndex(known) != null)) childCompoundPropertiesCount += childObjectProperty.GetCompoundPropertiesCount();
+                 }
+ 
+                 int bytesWritten = 0;
+@@ -333,7 +333,7 @@ namespace XUIHelper.Core
+                 //So if we're writing XuiFigure, but also have XuiFigureFill and XuiFigureFillGradient set, we need to add 2
+                 //So that FillGradient is 1st in the list, then Fill, then Figure
+                 compoundPropertiesIndex = xur.CompoundPropertyDatas.Count + childCompoundPropertiesCount;
+-                writer.Write((byte)compoundPropertiesIndex);   //Write the count as our index for this value
++                { int indexBytes; writer.WritePackedUInt((uint)compoundPropertiesIndex, out indexBytes); bytesWritten += indexBytes - 1; }   //Write the count as our index for this value
+                 xur.Logger?.Here().Verbose("Didn't find existing compound properties, creating new as index {0}.", compoundPropertiesIndex);
+                 bytesWritten++;
+ 
+@@ -609,6 +609,7 @@ namespace XUIHelper.Core
+         {
+             try
+             {
++                if (namedFrames.Count == 0) return 0;
+                 INAMESection? nameSection = ((IXUR)xur).TryFindXURSectionByMagic<INAMESection>(INAMESection.ExpectedMagic);
+                 if (nameSection == null)
+                 {

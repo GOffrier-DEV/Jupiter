@@ -1,8 +1,8 @@
 // Bakes the "Blades" look from the user's OWN copy of an old system version: media/blades.bin (shapes, gradients, movements, small pictures, sounds) and media/blades_font.bin.
 // None of that belongs to Jupiter: both files stay on the machine they were made on (.gitignore, release.ps1). Without them Jupiter runs as before and does not offer the look.
-// Usage: node tools/blades.mjs <folder with xui\dash and files\, unpacked from system version 6770> [font file]      the font is that version's xenonclatin.xtt, in files\fonts
+// guide/convert/convert.mjs does all of this in one go, this script included. Usage: node tools/blades.mjs <folder with xui\dash and files\, unpacked from system version 6770> [font file] [--out <folder>]      the font is that version's xenonclatin.xtt, in files\fonts
 import fs from 'fs'; import path from 'path'; import zlib from 'zlib'; import { fileURLToPath } from 'url'; import { bake } from './hud.mjs';
-const here = path.dirname(fileURLToPath(import.meta.url)), root = process.argv[2], ttf = process.argv[3] || path.join(root || '', 'files/fonts/xenonclatin.xtt');
+const oi = process.argv.indexOf('--out'), outDir = oi > 0 ? path.resolve(process.argv.splice(oi, 2)[1]) : null, here = path.dirname(fileURLToPath(import.meta.url)), MEDIA = outDir || path.join(here, '../media'), root = process.argv[2], ttf = process.argv[3] || path.join(root || '', 'files/fonts/xenonclatin.xtt');
 if (!root) { console.log('Usage: node tools/blades.mjs <folder> [font.ttf]'); process.exit(1); }
 
 // ---- the interface files, already turned into XML: a tree of objects with their properties and timelines
@@ -171,7 +171,7 @@ parts.push(Buffer.concat(stops.map(s => floats([...s.c, s.p])))); parts.push(Buf
 const word = (t, n) => { const b = Buffer.alloc(n); if (t.length >= n) throw Error('name too long: ' + t); b.write(t, 'latin1'); return b; }; while (text.length & 3) text.push(0);
 parts.push(Buffer.concat(controls.map(c => Buffer.concat([word(c.name, 32), ints([c.node, c.at, c.n])]))), Buffer.concat(states.map(q => Buffer.concat([word(q.name, 24), floats([q.from, q.to, q.next]), ints([q.loop])]))), Buffer.concat(ICONS.map((n, i) => Buffer.concat([word(n, 32), floats(places[i])]))), Buffer.from(text));
 parts.push(...ramps, sheet); parts.push(ints(pcm.map(b => b.length))); pcm.forEach(b => parts.push(b));
-const head = ints([0x424C4435, ...roots, nodes.length, tracks.length, keys.length, stops.length, shapes.length, verts.length, index.length + 1 & ~1, ramps.length, SIDE, ICONS.length, SOUNDS.length, 0, controls.length, states.length, text.length]), out = Buffer.concat([head, ...parts]); fs.writeFileSync(path.join(here, '../media/blades.bin'), out);
+const head = ints([0x424C4435, ...roots, nodes.length, tracks.length, keys.length, stops.length, shapes.length, verts.length, index.length + 1 & ~1, ramps.length, SIDE, ICONS.length, SOUNDS.length, 0, controls.length, states.length, text.length]), out = Buffer.concat([head, ...parts]); fs.writeFileSync(path.join(MEDIA, 'blades.bin'), out);
 console.log(`${nodes.length} objects, ${controls.length} controls with ${states.length} states, ${ICONS.length} pictures, ${tracks.length} movements, ${keys.length} keys, ${shapes.length} shapes, ${verts.length} corners, ${index.length / 3} triangles, ${ramps.length} gradients (${stops.length} stops that change), sounds ${pcm.map(b => b.length).join(' ')} bytes, ${(out.length / 1024).toFixed(0)} KB${warned ? ', ' + warned + ' WARNINGS' : ''}`);
 
 // ---- the font: a TrueType file, or the console's own packing of one. That holds all tables but the outlines in one zlib stream, and the outlines in pages of 4 KB with a stream each; "xloc" says page and place of every glyph
@@ -194,4 +194,4 @@ function font(b) {
   const nh = t.hhea.readUInt16BE(34), pairs = new Map, K = t.kern; if (K && K.readUInt16BE(0) === 0) for (let i = 0, o = 4; i < K.readUInt16BE(2); i++, o += K.readUInt16BE(o + 2)) if (K[o + 4] === 0 && K[o + 5] & 1) for (let j = 0, n = K.readUInt16BE(o + 6); j < n; j++) { const q = o + 14 + j * 6; pairs.set(K.readUInt32BE(q), K.readInt16BE(q + 4)); }
   return { upm, map, outline, adv: i => t.hmtx.readUInt16BE(Math.min(i, nh - 1) * 4), kern: (a, b2) => pairs.get(a * 65536 + b2) || 0 };
 }
-const F = font(unpack(fs.readFileSync(ttf))); bake([F, { ...F }], path.join(here, '../media/blades_font.bin'), process.argv[4]);
+const F = font(unpack(fs.readFileSync(ttf))); bake([F, { ...F }], path.join(MEDIA, 'blades_font.bin'), process.argv[4]);

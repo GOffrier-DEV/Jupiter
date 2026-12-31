@@ -57,8 +57,8 @@ The same page has search, play lists, favourites, ratings, recently added and mo
 
 Jupiter can look like the first Xbox 360 dashboard, the "Blades" of system version 6770: its blades, pages, music player, message pop-ups and sounds, and its old Guide. **None of its files are in this repository or in a release**, because they belong to Microsoft. Without them this look isn't offered, and Jupiter stays as it is.
 
-- `xbox/tools/blades.mjs` makes the look's files from an unpacked copy of that system version whose pages were converted to XML before. That converter isn't part of the repository yet.
-- [The old Guide](guide/README.md) needs files of its own. It works on system version 17559 only, and a restart brings the console's own Guide back.
+- [One command](guide/README.md#making-the-files) makes all of them from your own copy of 6770, in about a minute.
+- [The old Guide](guide/README.md) works on system version 17559 only, and a restart brings the console's own Guide back.
 - With the files in `media`, choose the look under **System > Dashboard settings > Look**.
 
 ## Plugins
