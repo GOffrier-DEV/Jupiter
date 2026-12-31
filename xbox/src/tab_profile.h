@@ -6,6 +6,7 @@
 namespace tab_profile
 {
 using shell::Page; using shell::Row; using shell::Result; using shell::PAGE; using shell::HEADER; using shell::DIM;
+static volatile float stars = -1; static volatile int zone;                               // of the one signed in, for the gamer card of the Blades look; -1 and 0: not known
 enum Kind { TOP, CARD, GAMES, GAME, ACHIEVEMENT, FRIENDS, FRIEND, MESSAGES, PARTY, PLAYERS, PROFILES };
 enum Act { GAMERCARD = 100, SIGN_IN, CREATE, JOIN_LIVE, CONNECT, AVATAR, EDIT, SIGN_OUT, OPTIONS, OPEN_MESSAGES, PARTY_SCREEN, PARTY_INVITE, PARTY_LEAVE, ADD_FRIEND, WRITE, INVITE_GAME, INVITE_PARTY, JOIN_GAME, COMPARE, ANSWER, AUTO };
 static XTITLE_PLAYED* games; static int gameCount; static prof::Achievement* list; static int listCount; static DWORD listTitle; static XUID listOwner; static XONLINE_FRIEND* pals; static prof::Message* mail; static XPROFILE_ON_DISK* disk;
@@ -61,7 +62,8 @@ static void top(Page& p)
         act(p, "Sign in", SIGN_IN, signin::underWay() ? "Your profile is being signed in" : d); act(p, "Create profile", CREATE); return;
     }
     XUSER_SIGNIN_INFO who; ZeroMemory(&who, sizeof who); XUserGetSigninInfo(u, 0, &who); const prof::Reach reach = prof::reach(u); const char* tier = prof::tier(u); const bool on = reach == prof::REACH_OK, guest = (who.dwInfoFlags & XUSER_INFO_FLAG_GUEST) != 0;
-    prof::Setting s[4] = { { XPROFILE_GAMERCARD_CRED }, { XPROFILE_GAMERCARD_ACHIEVEMENTS_EARNED }, { XPROFILE_GAMERCARD_TITLES_PLAYED }, { XPROFILE_GAMERCARD_PICTURE_KEY } }; prof::settings(u, s, 4);
+    prof::Setting s[6] = { { XPROFILE_GAMERCARD_CRED }, { XPROFILE_GAMERCARD_ACHIEVEMENTS_EARNED }, { XPROFILE_GAMERCARD_TITLES_PLAYED }, { XPROFILE_GAMERCARD_PICTURE_KEY }, { XPROFILE_GAMERCARD_REP }, { XPROFILE_GAMERCARD_ZONE } }; prof::settings(u, s, 6);
+    stars = s[4].ok && s[4].f > 0 ? XUserGetReputationStars(s[4].f) : -1; zone = s[5].ok && s[5].n > 0 && s[5].n < 5 ? s[5].n : 0;
     pictureSalt = 0; for (const char* c = s[3].text; *c; c++) pictureSalt = pictureSalt * 33 + (BYTE)*c;
     char d[64] = ""; if (s[0].ok) sprintf_s(d, "%s G, ", prof::number(s[0].n)); strcat_s(d, on ? "online" : reach == prof::REACH_LOCAL ? "local profile" : "offline"); if (on && *tier) { strcat_s(d, ", "); strcat_s(d, tier); }
     go(p, who.szUserName, CARD, d)->image = prof::gamerPicture(prof::xuidOf(u, 1), pictureSalt);

@@ -8,6 +8,9 @@
 #include "system_storage.h"
 #include "system_network.h"
 #include "system_power.h"
+#include "system_change.h"
+#include "system_family.h"
+#include "system_lan.h"
 namespace tab_system
 {
 using namespace shell;
@@ -30,6 +33,7 @@ static void fillRoot(Page& p)
     open(p, "Fan speed", FAN, "Set by the console"); open(p, "Storage", STORAGE, freeText());
     net::Status n; const DWORD l = net::link(); open(p, "Network", NETWORK, !(l & XNET_ETHERNET_LINK_ACTIVE) ? "Not connected" : net::status(n) && n.address ? net::dotted(n.address) : net::linkText(l));
     open(p, "Discord", DISCORD, !settings::now.discord ? "Off" : presence::shared && presence::shared->status == PRESENCE_ONLINE ? "Connected" : "On"); open(p, "Dashboard settings", OWN, "Sound, horror, shake"); open(p, "Console settings", CONSOLE, "Display, clock, family");
+    if (settings::now.skin > 0) { p.add("Family settings", "Opens the stock dashboard")->id = TO_FAMILY; open(p, "Xbox LIVE Vision", change::VISION, "Camera"); }   // the Blades look has them on the first page
     const console::Version* k = console::kernel(); s[0] = 0; if (k) sprintf_s(s, "Kernel %u", k->build); open(p, "System information", INFO, s); open(p, "Turn off", LEAVE, "Turn off or restart");
 }
 static void fillHeat(Page& p)
@@ -72,7 +76,7 @@ static void fillNetwork(Page& p)
     if (on && known) { if (s.mask) p.add("Subnet mask", "%s", net::dotted(s.mask)); if (s.gateway[0]) p.add("Gateway", "%s", net::dotted(s.gateway[0])); for (int i = 0; i < 4; i++) if (s.dns[i]) p.add(i ? "Other DNS server" : "DNS server", "%s", net::dotted(s.dns[i])); }
     p.add("Xbox LIVE", "%s", net::liveText(net::live()));
     BYTE mac[6]; Row* r = p.add("MAC address", "Press A to show"); r->id = MAC; if (showMac) { if (console::config(2, 1, mac, 6)) sprintf_s(r->detail, "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]); else strcpy_s(r->detail, "Cannot be read"); }
-    open(p, "Test connection", TEST, "Network, address, LIVE"); p.add("Network settings", "Opens the stock dashboard")->id = TO_NETWORK; strcpy_s(p.a, "Select");
+    open(p, "Test connection", TEST, "Network, address, LIVE"); open(p, "Edit settings", lan::EDIT, "Address, DNS, PPPoE"); p.add("Wireless networks", "Opens the stock dashboard")->id = TO_NETWORK; strcpy_s(p.a, "Select");
 }
 static void fillTest(Page& p)
 {
@@ -82,14 +86,18 @@ static void fillTest(Page& p)
 
 // ---- Jupiter's own settings
 static const char *const kOff[] = { "Off", "On" }, *const kStrength[] = { "Off", "Low", "Normal" }, *const kUnit[] = { "Celsius", "Fahrenheit" }, *const kTab[] = { "Games", "Homebrew", "Media", "Profile", "System" };
+#define BLADES_BIN "game:\\media\\blades.bin"
+#define BLADES_FONT "game:\\media\\blades_font.bin"
+static const char* const kSkin[] = { "Jupiter", "Blades, silver", "Blades, dark", "Blades, blue" };
 static const struct { const char* name; int settings::Values::*at; int count; const char* const* text; } kOption[] = {
     { "Sound volume", &settings::Values::volume, 11, NULL }, { "Music volume", &settings::Values::loud, 21, NULL }, { "Quieter under music", &settings::Values::duck, 2, kOff }, { "Horror events", &settings::Values::horror, 2, kOff }, { "Camera shake", &settings::Values::shake, 3, kStrength },
-    { "Dust and lens streaks", &settings::Values::dust, 3, kStrength }, { "Motion blur in jumps", &settings::Values::blur, 2, kOff }, { "Temperatures in", &settings::Values::fahrenheit, 2, kUnit }, { "Start on", &settings::Values::tab, 5, kTab }, { "Timing bar", &settings::Values::timing, 2, kOff } };
+    { "Dust and lens streaks", &settings::Values::dust, 3, kStrength }, { "Motion blur in jumps", &settings::Values::blur, 2, kOff }, { "Temperatures in", &settings::Values::fahrenheit, 2, kUnit }, { "Start on", &settings::Values::tab, 5, kTab }, { "Timing bar", &settings::Values::timing, 2, kOff }, { "Look", &settings::Values::skin, 4, kSkin } };
+static bool skins() { static int is = -1; if (is < 0) is = GetFileAttributesA(BLADES_BIN) != settings::kNoFile && GetFileAttributesA(BLADES_FONT) != settings::kNoFile; return is > 0; }   // its files come from the user's own copy of the old system, see tools\\blades.mjs
 enum { OPTIONS = sizeof kOption / sizeof *kOption };
 static void fillOwn(Page& p)
 {
     strcpy_s(p.title, "Dashboard settings"); strcpy_s(p.a, "Change"); strcpy_s(p.x, "Back a step");
-    for (int i = 0; i < OPTIONS; i++) { const int v = settings::now.*kOption[i].at; Row* r = kOption[i].text ? p.add(kOption[i].name, "%s", kOption[i].text[v]) : p.add(kOption[i].name, !v ? "Off" : kOption[i].count == 21 ? "%d%%" : "%d of 10", kOption[i].count == 21 ? v * 5 : v); r->id = OPTION + i; if (kOption[i].text == kOff) r->flags = (WORD)(TOGGLE | (v ? ON : 0)); }
+    for (int i = 0; i < OPTIONS; i++) { if (kOption[i].text == kSkin && !skins()) continue; const int v = settings::now.*kOption[i].at; Row* r = kOption[i].text ? p.add(kOption[i].name, "%s", kOption[i].text[v]) : p.add(kOption[i].name, !v ? "Off" : kOption[i].count == 21 ? "%d%%" : "%d of 10", kOption[i].count == 21 ? v * 5 : v); r->id = OPTION + i; if (kOption[i].text == kOff) r->flags = (WORD)(TOGGLE | (v ? ON : 0)); }
     p.add("Restore defaults")->id = DEFAULTS;
 }
 static void fillDiscord(Page& p)
@@ -110,17 +118,13 @@ static void fillDiscord(Page& p)
 }
 static void store() { if (!settings::save()) toast("The settings could not be saved"); }
 
-// ---- the console's settings: shown here, changed in the stock dashboard
-static void minutes(Page& p, const char* name, WORD m) { Row* r = m == 0 ? p.add(name, "Off") : m % 60 ? p.add(name, m == 1 ? "%u minute" : "%u minutes", m) : p.add(name, m == 60 ? "%u hour" : "%u hours", m / 60); r->id = TO_SETTINGS; }
+// ---- the console's settings, in the order of the old dashboard; system_change.h has their pages
 static void fillConsole(Page& p)
 {
-    strcpy_s(p.title, "Console settings"); strcpy_s(p.a, "Change"); XVIDEO_MODE v; XGetVideoMode(&v); WORD w = 0; BYTE b = 0;
-    p.add("Display", "%u x %u%s, %s, %.0f Hz", v.dwDisplayWidth, v.dwDisplayHeight, v.fIsInterlaced ? " interlaced" : "", v.fIsWideScreen ? "widescreen" : "4:3", v.RefreshRate)->id = TO_SETTINGS; p.add("Audio")->id = TO_SETTINGS;
-    p.add("Language", "%s", console::language())->id = TO_SETTINGS; p.add("Location", "%s", console::place())->id = TO_SETTINGS;
-    SYSTEMTIME t; GetLocalTime(&t); p.add("Clock", "%04u-%02u-%02u %02u:%02u", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute)->id = TO_SETTINGS;
-    if (console::config(3, 15, &b, 1)) p.add("Family settings", b & 0x80 ? "On" : "Off")->id = TO_FAMILY; else p.add("Family settings")->id = TO_FAMILY;
-    if (console::config(7, 1, &w, 2)) minutes(p, "Screen saver", w == 0 ? 10 : w == 0x1000 ? 0 : w); if (console::config(7, 2, &w, 2)) minutes(p, "Auto-off", w & 0x7fff);
-    p.add("All console settings", "Opens the stock dashboard")->id = TO_SETTINGS;
+    strcpy_s(p.title, "Console settings"); XVIDEO_MODE v; XGetVideoMode(&v); char s[64]; using namespace change;
+    sprintf_s(s, "%u x %u%s, %s", v.dwDisplayWidth, v.dwDisplayHeight, v.fIsInterlaced ? " interlaced" : "", v.fIsWideScreen ? "Widescreen" : "Normal"); link(p, "Display", DISPLAY, s); link(p, "Audio", SOUND, value(DIGITAL)); if (settings::now.skin > 0) link(p, "Themes", OWN, "The look of Jupiter");
+    link(p, "Language", TONGUE, value(TONGUE)); clockText(s); link(p, "Clock", CLOCK, s); link(p, "Locale", PLACE, value(PLACE)); link(p, "Startup", STARTUP, value(STARTUP)); sprintf_s(s, "Auto-Off %s", now(POWER) ? "on" : "off"); link(p, "Shutdown", SHUTDOWN, s);
+    link(p, "Screen Saver", DIM_, value(DIM_)); link(p, "Remote Control", REMOTE, value(REMOTE)); if (settings::now.skin > 0) link(p, "System Info", INFO, ""); else { p.add("Family Settings", "Opens the stock dashboard")->id = TO_FAMILY; link(p, "Xbox LIVE Vision", VISION, ""); }
 }
 static void fillInfo(Page& p)
 {
@@ -137,19 +141,20 @@ static void fillLeave(Page& p)
 }
 static void fill(Page& p)
 {
+    if (change::fill(p) || family::fill(p) || lan::fill(p)) return;
     switch (p.kind)
     {
     case ROOT: fillRoot(p); break; case HEAT: fillHeat(p); break; case FAN: fillFan(p); break; case STORAGE: fillStorage(p); break; case NETWORK: fillNetwork(p); break; case OWN: fillOwn(p); break;
     case CONSOLE: fillConsole(p); break; case INFO: fillInfo(p); break; case LEAVE: fillLeave(p); break; case DEVICE: fillDevice(p); break; case TEST: fillTest(p); break; case DISCORD: fillDiscord(p); break; default: p.state = FAILED; strcpy_s(p.note, "Not available");
     }
 }
-static void opening(const Page&, int, char*) { wantTest = true; }                         // the test runs when its page opens, not every time it is drawn again
+static void opening(const Page& p, int row, char* arg) { wantTest = true; change::open(p, row, arg); lan::wantLoad = true; }                         // the test runs when its page opens, not every time it is drawn again
 
 static Result leave(bool gone) { if (!gone) toast("That did not work"); return gone ? AWAY : STAY; }
 static Result toStock(DWORD command) { return ask("This opens the stock dashboard. Jupiter closes.", "Open", "Cancel") ? leave(power::stock(command)) : STAY; }
 static Result act(const Page& p, int row, WORD button)
 {
-    if (row < 0) return STAY; const DWORD id = p.rows[row].id; const bool a = button == XINPUT_GAMEPAD_A, x = button == XINPUT_GAMEPAD_X;
+    Result r; if (change::act(p, row, button, r) || family::act(p, row, button, r) || lan::act(p, row, button, r)) return r; if (row < 0) return STAY; const DWORD id = p.rows[row].id; const bool a = button == XINPUT_GAMEPAD_A, x = button == XINPUT_GAMEPAD_X;
     if (p.kind == HEAT && x) { settings::now.fahrenheit ^= 1; store(); return REFRESH; }
     if (p.kind == DEVICE && x) { storage::measure((DWORD)p.data, true); return REFRESH; }
     if (p.kind == TEST && x) { wantTest = true; return REFRESH; }
@@ -215,6 +220,9 @@ static void restartTest() { char me[160]; static struct { char tag[8]; } mark = 
 static void load()
 {
     console::readHeat();
+#ifdef TEST_CHANGE
+    change::test(); lan::test();
+#endif
 #ifdef TEST_SYSTEM
     selfTest();
 #endif

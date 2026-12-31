@@ -19,7 +19,9 @@ struct Face { char title[128], artist[128], album[128], next[128]; DWORD length,
 static Face face; static volatile LONG serial; static CRITICAL_SECTION faceDoor; static bool faced;
 static DWORD place(const Face& f) { DWORD t = f.base + (f.playing ? GetTickCount() - f.since : 0); return !f.length || t <= f.length ? t : f.alone && f.repeat ? t % f.length : f.length; }   // ms into the song
 static struct { Song* at; XMP_HANDLE* h; int n; } own;                                   // the songs of the list that XMP plays, when they are ours: full titles and where the files are
-static void disown() { media_image::toss(own.at); delete[] own.h; own.at = NULL; own.h = NULL; own.n = 0; ownAt = -1; }
+static DWORD rebuild(int k); static void stop();
+static bool dirty;                                                                     // the user has changed the order since XMP got the list: it learns of it when the next song is due, so that the one that plays is not cut off
+static void disown() { media_image::toss(own.at); delete[] own.h; own.at = NULL; own.h = NULL; own.n = 0; ownAt = -1; dirty = false; }
 static void remember(const Song* const* s, int n, const XMP_HANDLE* h) { disown(); own.at = (Song*)media_image::big(n * sizeof(Song)); if (!own.at) return; own.h = new XMP_HANDLE[n]; for (int i = 0; i < n; i++) { own.at[i] = *s[i]; own.h[i] = h[i]; } own.n = n; }
 static bool begins(const char* all, const char* part) { const size_t n = strlen(part); return !strncmp(all, part, n) && (!all[n] || n > 30); }   // XMP keeps 39 letters
 static int find(XMP_HANDLE h, const char* t, const char* a)                              // which of ours is playing: by its handle, else by what it is called, the nearest after the last one
@@ -28,13 +30,20 @@ static int find(XMP_HANDLE h, const char* t, const char* a)                     
 }
 static struct { char path[260], title[128], artist[128], album[128]; } after;              // the song that comes next, title "" = not known; under faceDoor
 static char where[260];                                                                 // the file of what is loaded, "" = not known; under faceDoor
+static struct Queue { char title[MAX_LIST][64]; int n, at; } queue;                          // the list that plays, for a page that shows it; under faceDoor
+static void lineUp()
+{
+    static Queue q; ZeroMemory(&q, sizeof q); const bool decoded = media_decoded::active(); if (decoded) EnterCriticalSection(&media_decoded::door);
+    const int now = !loaded ? -1 : decoded ? media_decoded::placeOf(media_decoded::heard) : ownAt, all = now < 0 ? 0 : decoded ? media_decoded::count : own.n; if (now >= 0 && now < all) { q.at = now; q.n = min((int)MAX_LIST, all); for (int i = 0; i < q.n; i++) letters::copy(q.title[i], sizeof q.title[i], (decoded ? media_decoded::list[media_decoded::way[i]] : own.at[i]).title); }
+    if (decoded) LeaveCriticalSection(&media_decoded::door); if (memcmp(&q, &queue, sizeof q)) { EnterCriticalSection(&faceDoor); queue = q; LeaveCriticalSection(&faceDoor); InterlockedIncrement(&serial); }
+}
 static void show(const Song* file, const XMP_SONGID* id, const Song* next, bool another, DWORD heard)   // the end of every poll. another: another song than last time, heard for so many ms
 {
     static XMP_STATE was; static bool first = true; const DWORD n = GetTickCount(); const bool on = state == XMP_STATE_PLAYING; if (another) { base = heard; since = n; known = !first; } else if (on != (was == XMP_STATE_PLAYING)) { if (!on) base += n - since; since = n; } was = state; if (loaded || state == XMP_STATE_IDLE) first = false;
     if (!faced) { InitializeCriticalSection(&faceDoor); faced = true; } static Face f; ZeroMemory(&f, sizeof f); f.loaded = loaded; if (loaded) { strcpy_s(f.title, title[0] ? title : "Unknown song"); strcpy_s(f.artist, artist); strcpy_s(f.album, album); f.length = length; f.playing = on; f.known = known; f.base = base; f.since = on ? since : 0; f.alone = alone; if (next) strcpy_s(f.next, next->title); }
     if (strcmp(where, file && loaded ? file->path : "")) { EnterCriticalSection(&faceDoor); strcpy_s(where, file && loaded ? file->path : ""); LeaveCriticalSection(&faceDoor); }
     const char* n1 = loaded && next ? next->path : ""; if (strcmp(after.path, n1)) { EnterCriticalSection(&faceDoor); strcpy_s(after.path, n1); strcpy_s(after.title, n1[0] ? next->title : ""); strcpy_s(after.artist, n1[0] ? next->artist : ""); strcpy_s(after.album, n1[0] ? next->album : ""); LeaveCriticalSection(&faceDoor); InterlockedIncrement(&serial); }
-    f.shuffle = media_files::shuffle; f.repeat = media_files::repeat;
+    f.shuffle = media_files::shuffle; f.repeat = media_files::repeat; lineUp();
     if (loaded) { ULONGLONG k = 14695981039346656037ULL; const char* t[3] = { file ? file->path : title, file ? "" : artist, file ? "" : album }; for (int i = 0; i < 3; i++) for (const char* c = t[i]; *c; c++) k = (k ^ (BYTE)*c) * 1099511628211ULL; f.key = k | 1; media_cover::want(f.key, file ? file->path : NULL, id ? *id : NULL); }
     if (memcmp(&f, &face, sizeof f)) { EnterCriticalSection(&faceDoor); face = f; LeaveCriticalSection(&faceDoor); InterlockedIncrement(&serial); }
 }
@@ -60,6 +69,7 @@ static void poll()
     media_guide::letGo(); plugins::hearing(NULL, false, 0, 0); if (InterlockedExchange(&media_decoded::lost, 0)) shell::toast("%s", reason(media_decoded::ERROR_NO_SOURCE));
     XMP_STATE s = XMP_STATE_IDLE; if (XMPGetStatus(&s) != ERROR_SUCCESS) s = XMP_STATE_IDLE; static XMP_SONGINFO i; char t[128] = "", a[128] = "", b[128] = ""; DWORD ms = 0;
     if (s != XMP_STATE_IDLE) { ZeroMemory(&i, sizeof i); const DWORD e = XMPGetCurrentSong(&i, NULL); if (e == ERROR_SUCCESS) { sys::narrow(t, sizeof t, i.wszTitle); sys::narrow(a, sizeof a, i.wszArtist); sys::narrow(b, sizeof b, i.wszAlbum); ms = i.dwDuration; } }
+    if (dirty && own.n) { if (s == XMP_STATE_IDLE) dirty = false; else if (t[0] && ownAt >= 0) { const int k = find(i.hSong, t, a); if (k != ownAt) { const int want = media_files::shuffle ? max(k, 0) : (ownAt + 1) % own.n; if (!want && !media_files::shuffle && !media_files::repeat) { stop(); return; } rebuild(want); return; } } }
     const Song* mine = NULL; bool another = false; if (s == XMP_STATE_IDLE) ownAt = -1; else if (own.n) { const int k = find(i.hSong, t, a); another = k != ownAt; ownAt = k; if (k >= 0) { mine = &own.at[k]; strcpy_s(t, mine->title); strcpy_s(a, mine->artist); strcpy_s(b, mine->album); if (!ms) ms = mine->ms; } }
     another = another || meet || strcmp(t, title) || strcmp(a, artist) || strcmp(b, album) || s != XMP_STATE_IDLE && !loaded; meet = false; alone = own.n == 1;
     if (s != state || strcmp(t, title) || strcmp(a, artist) || strcmp(b, album) || ms != length) { state = s; strcpy_s(title, t); strcpy_s(artist, a); strcpy_s(album, b); length = ms; loaded = s != XMP_STATE_IDLE; InterlockedIncrement(&change); sys::logf("media: music state %d, song of %u ms\n", s, ms); }
@@ -68,11 +78,13 @@ static void poll()
 }
 // The volume: settings::now.loud is what the dial and the System tab turn. The console's own player keeps one for itself that the guide can turn as well:
 // then ours follows. The guide shows the plain level in per cent, so ours is not squared as the volume of the interface is: both show the same number.
+static volatile LONG wantExact = -1;                                                     // per cent, from a slider
 static volatile LONG exact = -1;                                                         // per cent in the guide, which also has the numbers between our steps
 static int percent() { const int v = settings::now.loud * 5, e = exact; return e >= 0 && abs(e - v) < 3 ? e : v; }
 static void loudness()                                                                   // worker, five times a second
 {
     static int put = -1; static DWORD looked, turned; static bool unsaved; const DWORD n = GetTickCount(); int& v = settings::now.loud; float x = 1;
+    { const LONG w = InterlockedExchange(&wantExact, -1); if (w >= 0) { const DWORD e = media_guide::setVolume(w / 100.0f); if (e) sys::logf("media: volume refused, %u\n", e); media_decoded::gain = w / 100.0f; exact = w; v = put = (int)(w + 2) / 5; looked = turned = n; unsaved = true; } }
     if (put < 0 || loaded && v == put && n - looked > 1000) { looked = n; if (media_guide::volume(x)) { exact = (LONG)(x * 100 + .01f); const int k = max(0, min(20, (int)(x * 20 + .5f))); if (put < 0 ? k > 0 && k < 20 : k != put) { if (v != k) { unsaved = true; turned = n; } v = put = k; media_decoded::gain = k / 20.0f; } } }
     if (v != put) { const int k = v; exact = k * 5; const DWORD e = media_guide::setVolume(k / 20.0f); if (e) sys::logf("media: volume refused, %u\n", e); media_decoded::gain = k / 20.0f; put = k; looked = turned = n; unsaved = true; }
     if (unsaved && n - turned > 1500) { unsaved = false; settings::save(); }
@@ -132,9 +144,35 @@ static void skip(bool next)
 #ifdef TEST_SONG
     fakeAt += next ? 1 : -1; poll(); return;
 #endif
-    if (media_decoded::active()) { media_decoded::tell(next ? media_decoded::NEXT : media_decoded::BEFORE); poll(); return; } media_guide::skip(next); Sleep(80); meet = true; poll(); }
-static void stop() { if (media_decoded::active()) { media_decoded::tell(media_decoded::STOP); poll(); return; } media_guide::release(true); Sleep(50); poll(); }
+    if (media_decoded::active()) { media_decoded::tell(next ? media_decoded::NEXT : media_decoded::BEFORE); poll(); return; } if (dirty && own.n && ownAt >= 0) { rebuild((ownAt + (next ? 1 : own.n - 1)) % own.n); return; } media_guide::skip(next); Sleep(80); meet = true; poll(); }
+static void stop() { dirty = false; if (media_decoded::active()) { media_decoded::tell(media_decoded::STOP); poll(); return; } media_guide::release(true); Sleep(50); poll(); }
 static void behave() { media_decoded::repeat = media_files::repeat; if (media_decoded::active()) media_decoded::behave(media_files::shuffle); else media_guide::behave(); media_files::save(); poll(); }
+
+// ---- the user changes the list that plays; k = places in "queue"
+static DWORD rebuild(int k)                                                              // XMP cannot change a list: it gets a new one, from song k on
+{
+    const int n = own.n; Song* c = (Song*)media_image::big(n * sizeof(Song)); const Song** p = (const Song**)media_image::big(n * sizeof(Song*)); DWORD e = ERROR_OUTOFMEMORY; dirty = false;
+    if (c && p) { memcpy(c, own.at, n * sizeof(Song)); for (int i = 0; i < n; i++) p[i] = c + i; e = playSome(p, n, k, true); } media_image::toss(p); media_image::toss(c); if (e) sys::logf("media: the changed list does not play, %u\n", e); return e;
+}
+static void jump(int k)
+{
+    if (media_decoded::active()) { media_decoded::edit(media_decoded::JUMP, k); poll(); return; } if (k < 0 || k >= own.n) return; if (dirty || !list) { rebuild(k); return; }
+    if (media_guide::held()) media_guide::release(false); media_guide::refused = false; const DWORD e = XMPPlayTitlePlaylist(list, own.h[k], NULL); if (e) sys::logf("media: song %d of the list refused, %u\n", k, e); meet = true; Sleep(50); poll();
+}
+static void move(int k, int by)
+{
+    const int to = k + by; if (media_decoded::active()) { media_decoded::edit(media_decoded::MOVE, k, to); poll(); return; } if (k < 0 || to < 0 || k >= own.n || to >= own.n) return;
+    static Song s; s = own.at[k]; own.at[k] = own.at[to]; own.at[to] = s; const XMP_HANDLE h = own.h[k]; own.h[k] = own.h[to]; own.h[to] = h; if (ownAt == k) ownAt = to; else if (ownAt == to) ownAt = k; dirty = true; poll();
+}
+static void drop(int k)
+{
+    if (media_decoded::active()) { media_decoded::edit(media_decoded::DROP, k); poll(); return; } if (k < 0 || k >= own.n) return; if (own.n == 1) { stop(); return; }
+    memmove(own.at + k, own.at + k + 1, (own.n - k - 1) * sizeof(Song)); memmove(own.h + k, own.h + k + 1, (own.n - k - 1) * sizeof(XMP_HANDLE)); own.n--; if (k == ownAt) { rebuild(k < own.n ? k : 0); return; } if (ownAt > k) ownAt--; dirty = true; poll();
+}
+enum Wish { JUMP, MOVE, DROP }; static struct { int what, k, by; } wish[16]; static volatile LONG wished, granted;   // from the drawing thread, carried out by the worker in their order
+static void want(Wish w, int k, int by = 0) { if (wished - granted >= 16) return; wish[wished & 15].what = w; wish[wished & 15].k = k; wish[wished & 15].by = by; __lwsync(); InterlockedIncrement(&wished); SetEvent(shell::bell); }
+static void grant() { while (granted != wished) { __lwsync(); const int w = wish[granted & 15].what, k = wish[granted & 15].k, by = wish[granted & 15].by; InterlockedIncrement(&granted); if (w == JUMP) jump(k); else if (w == MOVE) move(k, by); else drop(k); } }
+static int copyList(const Song** to, int cap) { const bool d = media_decoded::active(); const int n = min(cap, d ? media_decoded::count : loaded ? own.n : 0); for (int i = 0; i < n; i++) to[i] = d ? &media_decoded::list[media_decoded::way[i]] : &own.at[i]; return n; }   // worker
 
 // ---- the console's own library
 static void findSources() { sources = 0; const DWORD e = XMPGetConnectedMediaSources(source, MAX_SOURCES, &sources); if (e) sources = 0; }

@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<!-- A module of the system: it stays loaded over a change of title. Its address is free next to the usual plugins. -->
+<xex>
+  <format>
+    <compressed/>
+  </format>
+  <mediatypes>
+    <allpackages/>
+  </mediatypes>
+  <gameregion>
+    <all/>
+  </gameregion>
+  <sysdll/>
+  <baseaddr addr="0x91B00000"/>
+</xex>

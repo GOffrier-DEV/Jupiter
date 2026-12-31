@@ -7,14 +7,14 @@ namespace shell
 enum State { LOADING, READY, FAILED };
 enum { PAGE = 1, HOLD = 2, DIM = 4, TOGGLE = 8, ON = 16, HEADER = 32 };                 // row flags: opens a page; needs A held; cannot be chosen; a switch; the switch is on; a caption between rows
 enum Result { STAY, REFRESH, BACK, AWAY, OPEN };                                        // after an action: nothing, fill this page again, close it, the console is about to leave us, open the row as a page although it is no PAGE row
-enum { MAX_ROWS = 512, MAX_DEPTH = 8, MAX_IMAGES = 1024, PLAYER = 0x7001 };                 // PLAYER: the page kind that any tab can open, tab_media.h fills it and hud.h draws it as a whole
+enum { MAX_ROWS = 512, MAX_DEPTH = 8, MAX_IMAGES = 1024, PLAYER = 0x7001, QUEUE = 0x7002 };                 // PLAYER: the page kind that any tab can open, tab_media.h fills it and hud.h draws it as a whole; QUEUE: likewise, for changing the list that plays, only the Blades look has it
 struct Row { char name[128], detail[64]; WORD flags; short image; DWORD id; ULONGLONG data; };   // text as in text.h; image from shell::image or -1
 struct Page
 {
     int tab, depth; DWORD kind; ULONGLONG data; char arg[260];                          // which page: kind 0 is the tab itself, the rest is up to the tab; a child gets kind = row.id, data = row.data, arg = what the parent put in childArg
     char title[128], note[160], tip[160], a[24], x[24], y[24];                                     // note = shown when empty or failed; tip = a quiet line below the list; a, x, y = what the buttons do, empty = nothing
     State state; int count; Row* rows; char childArg[260];
-    bool pictures, player; char opened[128];                                                     // set by shell.h: some row has a picture; name of the row that opened this page
+    bool pictures, player; short start; char opened[128];                                                     // start: the row to begin on when the page opens. The others are set by shell.h: some row has a picture; name of the row that opened this page
     Row* add(const char* name, const char* format = "", ...)
     {
         if (count >= MAX_ROWS) return &rows[MAX_ROWS - 1]; Row& r = rows[count++]; ZeroMemory(&r, sizeof r); r.image = -1; letters::copy(r.name, sizeof r.name, name);
@@ -44,13 +44,13 @@ static volatile LONG leaving;                                                   
 
 // A question that would destroy something starts on the safe answer: every one that needs A held, and those whose "yes" begins like this
 static bool destructive(const char* yes) { static const char* const k[] = { "Delete", "Remove", "Erase", "Format", "Reset", "Clear", "Overwrite", "Replace", "Restore", "Turn off", "Restart", "Uninstall", "Sign out" }; for (int i = 0; i < sizeof k / sizeof *k; i++) if (!_strnicmp(yes, k[i], strlen(k[i]))) return true; return false; }
-static bool ask(const char* text, const char* yes = "Yes", const char* no = "Cancel", bool hold = false)
+static bool ask(const char* text, const char* yes = "Yes", const char* no = "Cancel", bool hold = false, DWORD limit = 0)   // limit: after this many milliseconds the answer is no
 {
     letters::copy(dialog.text, sizeof dialog.text, text); strncpy_s(dialog.yes, yes, _TRUNCATE); strncpy_s(dialog.no, no, _TRUNCATE); dialog.hold = hold; dialog.careful = hold || destructive(yes); dialog.answer = 0; dialog.serial++; __lwsync(); dialog.open = 1;
 #ifdef TEST_DUMP
     sys::logf("ASK %s [%s/%s] -> no (test)\n", text, yes, no); dialog.answer = 2;
 #endif
-    while (!dialog.answer) Sleep(10); dialog.open = 0; return dialog.answer == 1;
+    for (const DWORD t = GetTickCount(); !dialog.answer; Sleep(10)) if (limit && GetTickCount() - t > limit) dialog.answer = 2; dialog.open = 0; return dialog.answer == 1;
 }
 static bool progress(const char* text, float part) { if (!work.on) work.cancel = 0; letters::copy(work.text, sizeof work.text, text); work.part = part; __lwsync(); work.on = 1; return !work.cancel; }   // false: the user pressed B, stop and clean up
 static void progressEnd() { work.on = 0; }
@@ -113,7 +113,7 @@ static int findRow(const Page& p, DWORD id, ULONGLONG data, const char* name, in
     int best = -1, score = 0; for (int i = 0; i < p.count; i++) if (same(p.rows[i], id, data)) { const bool n = !strcmp(p.rows[i].name, name); if (strict && !n) continue; const int s = (n ? 10000 : 5000) - abs(i - near_); if (s > score) { score = s; best = i; } } return best;
 }
 
-static const Tab* owner(const Page& p) { return tabs[p.player ? 2 : p.tab]; }             // the player belongs to the Media tab wherever it is open
+static const Tab* owner(const Page& p) { return tabs[p.player || p.kind == QUEUE ? 2 : p.tab]; }             // the player belongs to the Media tab wherever it is open
 static void fillPage(Page& to, const Page& like)
 {
     Row* r = to.rows; const Page k = like; ZeroMemory(&to, sizeof to); to.rows = r; to.tab = k.tab; to.depth = k.depth; to.kind = k.kind; to.data = k.data; memcpy(to.arg, k.arg, sizeof to.arg); strcpy_s(to.title, k.title); strcpy_s(to.opened, k.opened); to.player = k.player;
@@ -172,7 +172,7 @@ static void pump()                                                              
         else if (done.op == 3) { const int i = done.row < 0 ? -1 : findRow(*stack[t][d], done.id, done.data, done.name, done.row, true); if (i >= 0 && depth[t] == d) openRow(t, i); }
         else
         {
-            Page* old = stack[t][d]; const int was = chosen[t][d]; int now = was; if (old->count && was < old->count) { const Row& r = old->rows[was]; const int i = findRow(*finished, r.id, r.data, r.name, was, false); if (i >= 0) now = i; }
+            Page* old = stack[t][d]; const int was = chosen[t][d]; int now = old->count ? was : max(was, (int)finished->start); if (old->count && was < old->count) { const Row& r = old->rows[was]; const int i = findRow(*finished, r.id, r.data, r.name, was, false); if (i >= 0) now = i; }
             now = settle(*finished, now); if (t == f && d == depth[t] && old->count) moved += now - was; chosen[t][d] = now; stack[t][d] = finished; spare = old;
         }
     }
@@ -195,10 +195,10 @@ static void openRow(int tab, int i)
     c.tab = tab; c.depth = d + 1; c.kind = r->id; c.data = r->data; c.arg[0] = 0; strcpy_s(c.title, r->name); strcpy_s(c.opened, r->name); c.count = 0; c.pictures = false; c.player = r->id == PLAYER; c.state = LOADING; c.tip[0] = c.note[0] = c.a[0] = c.x[0] = c.y[0] = 0; depth[tab]++;
     LeaveCriticalSection(&door); post(2, tab, d + 1, i, 0, r);
 }
-static bool openPlayer(int tab)                                                          // from any page of any tab; B leads back to it
+static bool openPlayer(int tab, bool list = false)                                       // from any page of any tab; B leads back to it. list: QUEUE, over the player
 {
-    const int d = depth[tab] + 1; if (d >= MAX_DEPTH || page(tab)->player) return false; Page& c = *stack[tab][d]; if (d + 1 < MAX_DEPTH) stack[tab][d + 1]->opened[0] = 0; chosen[tab][d] = 0; EnterCriticalSection(&door); serials[tab][d]++; stale[tab][d] = 0; c.tab = tab; c.depth = d; c.kind = PLAYER; c.data = 0; c.arg[0] = 0; strcpy_s(c.title, "Now playing"); strcpy_s(c.opened, "Now playing");
-    c.count = 0; c.pictures = false; c.player = true; c.state = LOADING; c.tip[0] = c.note[0] = c.a[0] = c.x[0] = c.y[0] = 0; depth[tab]++; LeaveCriticalSection(&door); post(0, tab, d, 0, 0); return true;
+    const char* name = list ? "Edit Current Playlist" : "Now playing"; const int d = depth[tab] + 1; if (d >= MAX_DEPTH || page(tab)->player != list) return false; Page& c = *stack[tab][d]; if (d + 1 < MAX_DEPTH) stack[tab][d + 1]->opened[0] = 0; chosen[tab][d] = 0; EnterCriticalSection(&door); serials[tab][d]++; stale[tab][d] = 0; c.tab = tab; c.depth = d; c.kind = list ? QUEUE : PLAYER; c.data = 0; c.arg[0] = 0; strcpy_s(c.title, name); strcpy_s(c.opened, name);
+    c.count = 0; c.pictures = false; c.player = !list; c.state = LOADING; c.tip[0] = c.note[0] = c.a[0] = c.x[0] = c.y[0] = 0; depth[tab]++; LeaveCriticalSection(&door); post(0, tab, d, 0, 0); return true;
 }
 static bool press(int tab, WORD button)                                                  // A, X or Y on the chosen row of the visible page. False: nothing happens
 {

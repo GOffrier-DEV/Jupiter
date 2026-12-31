@@ -155,7 +155,7 @@ static void sift();
 static void unpack(const Job& j)                                                         // name and picture out of the program itself
 {
     static DWORD since; Game* g = find(j.key); if (!unpacking) { Facts f; Resource r; File* open = NULL; if (!g || !readProgram(j.path, f, &r, &open)) { delete open; return; } g->tried = 1; dirty = true; if (!unpacker.begin(j.path, r, open)) return; unpacking = true; since = GetTickCount(); }
-    const int k = unpacker.step(); if (!k) { if (g) g->tried = 0; add(UNPACK, j.path)->key = j.key; return; } if (g) { g->tried = 1; if (k > 0) readResource(unpacker.out, unpacker.r.size, g->facts, &g->icon); serial++; dirty = true; sys::logf("GAMES read %s from its program: result %d, picture %u bytes, %u ms\n", g->folder, k, g->icon.size, GetTickCount() - since); } unpacker.finish(); unpacking = false; if (!scanning) sift(); if (!jobCount && dirty) add(SAVE, "");
+    const int k = unpacker.step(); if (!k) { if (g) g->tried = 0; add(UNPACK, j.path)->key = j.key; return; } if (g) { g->tried = 1; if (k > 0) readResource(unpacker.out, unpacker.r.size, g->facts, &g->icon); if (!g->icon.bytes) { char p[260]; Facts a; strcpy_s(p, g->path); strcpy_s(strrchr(p, '\\') + 1, 8, "nxeart"); readPackage(p, a, &g->icon); } serial++; dirty = true; sys::logf("GAMES read %s from its program: result %d, picture %u bytes, %u ms\n", g->folder, k, g->icon.size, GetTickCount() - since); } unpacker.finish(); unpacking = false; if (!scanning) sift(); if (!jobCount && dirty) add(SAVE, "");
 }
 struct DeviceList { const Job& j; void operator()(const WIN32_FIND_DATAA& d) { char* end; const DWORD t = strtoul(d.cFileName, &end, 16); if (!isFolder(d) || strlen(d.cFileName) != 8 || *end || t == 0xFFFE07DF) return; char p[260]; sprintf_s(p, "%s\\%s", j.path, d.cFileName); Job* n = add(TITLE, p); n->device = j.device; n->title = t; } };
 struct TitleList
@@ -203,6 +203,7 @@ static void finish()
     if (broken) sys::logf("GAMES a folder could not be read, nothing is taken off the list\n"); for (int i = count; !broken && i--;) if (!list[i]->seen) remove(i); int n = 0; for (int i = 0; i < updateCount; i++) if (updates[i].seen || broken) updates[n++] = updates[i]; if (n != updateCount) { updateCount = n; dirty = true; serial++; }
     for (int i = 0; i < count; i++) if (!list[i]->type) list[i]->borrowed = 1;
     // what no plain source has is taken out of the program, after everything else
+    for (int i = 0; i < count; i++) for (int k = 0; k < count; k++) { Game &g = *list[i], &o = *list[k]; if (!g.type && !g.original && !g.tried && g.facts.title != o.facts.title && g.icon.bytes && o.icon.bytes && g.icon.size == o.icon.size && !memcmp(g.icon.bytes, o.icon.bytes, g.icon.size)) { g.icon.drop(); break; } }   // Modern Warfare 2 has the picture of Call of Duty 4 in its artwork package: two games with one picture ask the program itself
     for (int i = count; i--;) { Game& g = *list[i]; if (!g.type && !g.original && !g.tried && (!g.facts.name[0] || !g.icon.bytes)) add(UNPACK, g.path)->key = g.key; }
     sift(); scanning = false; if (!complete) serial++; complete = true; if (dirty) add(SAVE, ""); sys::logf("GAMES scan finished after %u ms, %d entries, %d foreign packages skipped\n", GetTickCount() - lastScan, count, skippedPackages);
 }

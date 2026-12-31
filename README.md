@@ -18,7 +18,8 @@ Everything is drawn live on the console with vertical sync at 60 Hz. The interfa
 - **Navidrome:** your own music server, side by side with the songs on your drives
 - **Profile:** achievements, friends, messages, party and recent players, through the console's own Xbox LIVE functions
 - **Discord:** your profile shows the game, film or song that runs on the console. Off until you switch it on
-- **System:** temperatures, fan, storage, network, settings and power
+- **System:** temperatures, fan, storage, network and power, and the console's own settings: resolution, sound, language, clock, startup, shutdown, screen saver, remote control and the wired network
+- **Blades look:** Jupiter as the first Xbox 360 dashboard, if you have a copy of its files. [More below](#the-blades-look)
 
 ## A fast start with automatic sign-in
 
@@ -52,6 +53,14 @@ Jupiter plays the music of your own [Navidrome](https://www.navidrome.org) serve
 
 The same page has search, play lists, favourites, ratings, recently added and most played albums, genres, and the sound quality. [More about it](plugins/navidrome/README.md), also how to sign in with a small file instead of the on-screen keyboard.
 
+## The Blades look
+
+Jupiter can look like the first Xbox 360 dashboard, the "Blades" of system version 6770: its blades, pages, music player, message pop-ups and sounds, and its old Guide. **None of its files are in this repository or in a release**, because they belong to Microsoft. Without them this look isn't offered, and Jupiter stays as it is.
+
+- `xbox/tools/blades.mjs` makes the look's files from an unpacked copy of that system version whose pages were converted to XML before. That converter isn't part of the repository yet.
+- [The old Guide](guide/README.md) needs files of its own. It works on system version 17559 only, and a restart brings the console's own Guide back.
+- With the files in `media`, choose the look under **System > Dashboard settings > Look**.
+
 ## Plugins
 
 Plugins add pages, buttons and tools to Jupiter. Copy a plugin's folder into `plugins` next to `jupiter.xex`, and switch it on or off under Homebrew > Plugins. A plugin that crashes
@@ -62,7 +71,7 @@ is switched off and Jupiter goes on. [Writing one](sdk/README.md) takes a few li
 You need a console that runs unsigned programs (RGH, JTAG or a devkit). Jupiter is developed on system version 17559.
 
 1. Download the zip from the releases page.
-2. Copy the `Jupiter` folder to the console, for example into `HDD:\Homebrew`. Keep `media` and `presence.xex` next to `jupiter.xex`. The FFmpeg and Navidrome plugins are already in its folder `plugins`; delete them there if you don't want them.
+2. Copy the `Jupiter` folder to the console, for example into `HDD:\Homebrew`. Keep `media`, `presence.xex` and `guide.xex` next to `jupiter.xex`. The FFmpeg and Navidrome plugins are already in its folder `plugins`; delete them there if you don't want them.
 3. Start `jupiter.xex` from your current dashboard.
 
 The FTP server is off until you turn it on. Jupiter makes up its password the first time, and shows it on the FTP page.
@@ -72,7 +81,8 @@ The FTP server is off until you turn it on. Jupiter makes up its password the fi
 - The FFmpeg plugin plays H.264, MPEG-1, MPEG-2, WMV 7 to 9 and VC-1 films itself, with the subtitles inside the file and a choice of sound track. Interlaced films are made smooth automatically. Every other film, and every film from a media server, goes to the console's own player. Without the plugin that player does it all: WMV, MP4, M4V, MOV, AVI and MPG, with H.264, MPEG-4, MPEG-2 or VC-1 pictures.
 - HEVC, VP9 and AV1 don't play. H.264 films larger than 1080p, such as 1440p and 4K, need the plugin and don't play smoothly. The plugin leaves out interlaced H.264 of the MBAFF kind above 720 x 576, which is too slow, and separate subtitle files. 10 bit H.264 needs the plugin. [Every format and limit](docs/CODECS.md).
 - Without a plugin, music means MP3 and WMA. The [FFmpeg plugin](plugins/ffmpeg/README.md) adds over 200 decoders, from FLAC and AAC to Vorbis and Opus.
-- Not tested yet: signing out, sending messages, the avatar editor, USB drives, deleting games, and the power options.
+- Family settings and wireless networks open the stock dashboard.
+- Not tested yet: setting the clock, changing the network settings to other values, signing out, sending messages, the avatar editor, USB drives, deleting games, and the power options.
 
 ## How fast the film engine is
 
@@ -105,7 +115,7 @@ You need Windows, the Xbox 360 SDK (21256) with `XEDK` set, and nothing else for
 ```powershell
 cd xbox
 .\build.ps1                          # build\jupiter.xex and build\media
-.\release.ps1 -Version 1.5           # clean build and build\Jupiter-1.5.zip, with the Navidrome plugin, and the FFmpeg plugin if it has been built
+.\release.ps1 -Version 1.6           # clean build and build\Jupiter-1.6.zip, with the Navidrome plugin, and the FFmpeg plugin if it has been built
 ..\presence\build.ps1               # build\presence.xex, the part that talks to Discord; needs Node.js and git the first time
 .\deploy.ps1 -Console <address>      # copies it to a console running XBDM
 ```
@@ -120,6 +130,7 @@ The files in `xbox/media` are already made. The Node.js scripts in `xbox/tools` 
 | `sdk` | Write your own plugins: the [guide](sdk/README.md), the interface, build tools and two examples |
 | `plugins` | Plugins that belong to Jupiter: [FFmpeg](plugins/ffmpeg/README.md) and [Navidrome](plugins/navidrome/README.md) |
 | `presence` | `presence.xex`, which talks to Discord, and its PC test `test.sh` |
+| `guide` | `guide.xex`, which brings the Guide of the first dashboard back for the [Blades look](#the-blades-look) |
 | `examples` | The browser prototypes it grew from. Open `examples/index.html` |
 
 ## Licence

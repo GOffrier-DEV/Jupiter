@@ -15,11 +15,12 @@
 #ifdef TEST_MEDIA_NET
 #include "media_test.h"
 #endif
+#include "media_lists.h"
 namespace tab_media
 {
 using namespace media_files; using shell::Page; using shell::Row;
 enum { ROOT, FILMS, MUSIC, PICTURES_, USB, NET, BROWSE, ARTISTS, ALBUMS, SONGS, LISTS, SOURCE, FOLDERS, DRIVE_LIST, SERVER, CHUNK = 500, PLAYING = shell::PLAYER };
-enum { ID_SONG = 100, ID_SHUFFLE, ID_AGAIN, ID_FILE, ID_FOLDER, ID_PAUSE, ID_NEXT, ID_PREVIOUS, ID_MODE, ID_REPEAT, ID_STOP, ID_LIST, ID_DETAIL, ID_NET };
+enum { ID_SONG = 100, ID_SHUFFLE, ID_AGAIN, ID_FILE, ID_FOLDER, ID_PAUSE, ID_NEXT, ID_PREVIOUS, ID_MODE, ID_REPEAT, ID_STOP, ID_LIST, ID_DETAIL, ID_NET, ID_SAVED, ID_KEEP, ID_CLEAR, ID_DONE };
 static volatile LONG bump;
 
 // ---- little pictures. A thread makes the ones near the chosen row; stamp() hands them to the shell and has the page filled again.
@@ -147,8 +148,10 @@ static void fill(Page& p)
     {
         media_music::poll(); if (!media_music::loaded) { strcpy_s(p.note, "No music is playing"); p.a[0] = 0; break; } p.add(media_music::title)->id = ID_PAUSE; strcpy_s(p.a, "Pause"); strcpy_s(p.x, "Shuffle"); strcpy_s(p.y, "Repeat"); break;   // hud.h draws it by itself, from media_music::face
     }
+    case shell::QUEUE: p.add("Save Playlist")->id = ID_KEEP; p.add("Clear All")->id = ID_CLEAR; p.add("Done")->id = ID_DONE; strcpy_s(p.a, "Select"); break;   // blades.h draws it, with the songs beside these
     case LISTS:
-        if (!lists_) lists_ = (XMP_USERPLAYLISTINFO*)media_image::big(200 * sizeof(XMP_USERPLAYLISTINFO)); listCount = lists_ ? media_music::playlists(lists_, 200) : 0; for (int i = 0; i < listCount; i++) { sys::narrow(t, sizeof t, lists_[i].wszTitle); Row* r = p.add(t[0] ? t : "Playlist"); r->id = ID_LIST; r->data = i; } strcpy_s(p.a, "Play"); if (!listCount) { p.a[0] = 0; strcpy_s(p.note, "No playlists have been made on this console"); } break;
+        media_lists::look(); for (int i = 0; i < media_lists::n; i++) { Row* r = p.add(media_lists::name[i], "Saved in Jupiter"); r->id = ID_SAVED; r->data = i; } if (media_lists::n) strcpy_s(p.x, "Delete");
+        if (!lists_) lists_ = (XMP_USERPLAYLISTINFO*)media_image::big(200 * sizeof(XMP_USERPLAYLISTINFO)); listCount = lists_ ? media_music::playlists(lists_, 200) : 0; for (int i = 0; i < listCount; i++) { sys::narrow(t, sizeof t, lists_[i].wszTitle); Row* r = p.add(t[0] ? t : "Playlist"); r->id = ID_LIST; r->data = i; } strcpy_s(p.a, "Play"); if (!listCount && !media_lists::n) { p.a[0] = 0; strcpy_s(p.note, "No playlists have been made on this console"); } break;
     case SOURCE:
     {
         if (!sys_) sys_ = (XMP_SONGDETAILS*)media_image::big(1000 * sizeof(XMP_SONGDETAILS)); DWORD e = 0; sysCount = sys_ && p.data < media_music::sources ? media_music::songs((int)p.data, NULL, sys_, 1000, e) : 0; for (int i = 0; i < min(sysCount, (int)CHUNK); i++) { sys::narrow(t, sizeof t, sys_[i].wszTitle); sys::narrow(s, sizeof s, sys_[i].wszArtist); char u[24]; timeText(u, sizeof u, sys_[i].dwDuration / 1000); Row* r = p.add(t, "%s%s%s", s, s[0] ? ", " : "", u); r->id = ID_DETAIL; r->data = i; }
@@ -223,7 +226,11 @@ static shell::Result act(const Page& p, int row, WORD button)
     case ARTISTS: case ALBUMS: if (x && row >= 0 && r.flags & shell::PAGE) { char g[260] = ""; open(p, row, g); const int n = pick(g, picked, MOST_SONGS); return played(media_music::play(picked, n, 0, true)); } return shell::STAY;
     case SONGS: { if (r.id != ID_SONG) return shell::STAY; const int n = pick(p.arg, picked, MOST_SONGS); if (i >= n) return shell::REFRESH; if (x) { shuffle = true; save(); } else if (!a) return shell::STAY; return played(media_music::play(picked, n, i)); }
     case PLAYING: if (button == XINPUT_GAMEPAD_BACK) { media_music::stop(); return shell::BACK; } if (a) media_music::toggle(); else if (button == XINPUT_GAMEPAD_DPAD_LEFT || button == XINPUT_GAMEPAD_DPAD_RIGHT) media_music::skip(button == XINPUT_GAMEPAD_DPAD_RIGHT); else { if (x) shuffle = !shuffle; else repeat = !repeat; media_music::behave(); } return shell::REFRESH;
-    case LISTS: if (a && r.id == ID_LIST && i < listCount) { media_decoded::tell(media_decoded::STOP); media_guide::letGo(); if (media_guide::held()) media_guide::release(true); media_guide::refused = false; const DWORD e = XMPPlayUserPlaylist(&lists_[i], NULL); Sleep(50); media_music::poll(); return played(e); } return shell::STAY;
+    case shell::QUEUE: if (!a) return shell::STAY; if (r.id == ID_KEEP) return media_lists::keep() ? shell::BACK : shell::STAY; if (r.id == ID_CLEAR) media_music::stop(); return shell::BACK;
+    case LISTS:
+        if (r.id == ID_SAVED && x) { char q[200]; sprintf_s(q, "Delete the playlist \"%s\"? The songs stay where they are.", r.name); if (!shell::ask(q, "Delete")) return shell::STAY; if (!media_lists::remove(r.name)) shell::toast("The playlist could not be deleted"); return shell::REFRESH; }
+        if (r.id == ID_SAVED && a) { DWORD e = 0; const int n = media_lists::open(r.name); if (!n) { shell::toast("None of its songs can be found"); return shell::STAY; } for (int k = 0; k < n; k++) picked[k] = &media_lists::song[k]; e = media_music::play(picked, n, 0); media_lists::shut(); return played(e); }
+        if (a && r.id == ID_LIST && i < listCount) { media_decoded::tell(media_decoded::STOP); media_guide::letGo(); if (media_guide::held()) media_guide::release(true); media_guide::refused = false; const DWORD e = XMPPlayUserPlaylist(&lists_[i], NULL); Sleep(50); media_music::poll(); return played(e); } return shell::STAY;
     case SOURCE: if (a && r.id == ID_DETAIL && i < sysCount) return played(media_music::playDetails(sys_, sysCount, i)); return shell::STAY;
     case PICTURES_: if (y) { look(); InterlockedIncrement(&bump); return shell::REFRESH; } if (x && r.id == BROWSE && row + (int)p.data < now->albums.n) return showFolder(list(shell::MAX_DEPTH - 1, now->albums.at[row + (int)p.data].path), 0, true); return shell::STAY;
     case USB: case BROWSE:
@@ -293,7 +300,7 @@ static DWORD stamp()
 }
 static bool swift()                                                                      // little pictures show as soon as they are there, a few at a time
 {
-    static DWORD last; static LONG page, at; const bool again = plugins::swift(), turn = GetTickCount() - last >= 100, walked = shell::chosen[2][shell::depth[2]] != at || shell::depth[2] != page; if (!thumbs && !walked) return again; if (!turn) return true;
+    media_music::grant(); static DWORD last; static LONG page, at; const bool again = plugins::swift(), turn = GetTickCount() - last >= 100, walked = shell::chosen[2][shell::depth[2]] != at || shell::depth[2] != page; if (!thumbs && !walked) return again; if (!turn) return true;
     bool show = takeThumbs(); if (walked) { page = shell::depth[2]; at = shell::chosen[2][page]; const DWORD k = shell::page(2)->kind; show |= k == PICTURES_ || k == BROWSE || k == USB || k == ALBUMS || k == SONGS; } if (show) { last = GetTickCount(); shell::refresh(2); } return again;   // the list moved: pictures for the rows around it
 }
 static void often() { if (sys::resting) return; media_music::loudness(); if (media_music::loaded) media_music::poll(); }   // five times a second: another song shows without delay

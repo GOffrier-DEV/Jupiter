@@ -72,7 +72,7 @@ static void make(int k)
 }
 static void follow()                                                                     // while media_decoded has a song: what changed here goes there, and the other way round
 {
-    using namespace media_decoded; const int k = placeOf(media_decoded::heard); if (seen != lists) { make(k); return; } if (given || !list || k >= count) return;
+    using namespace media_decoded; const int k = placeOf(media_decoded::heard); if (seen != lists) { if (seen < 0 || !list || GetTickCount() - edited > 1500) make(k); return; } if (given || !list || k >= count) return;
     const DWORD n = GetTickCount(); if (agreed == XMP_STATE_PLAYING) ran += n - last; last = n; XMP_STATE s = XMP_STATE_IDLE; if (XMPGetStatus(&s) != ERROR_SUCCESS) s = XMP_STATE_IDLE;
     static XMP_SONGINFO i; int j = -1; ZeroMemory(&i, sizeof i); if (s != XMP_STATE_IDLE && XMPGetCurrentSong(&i, NULL) == ERROR_SUCCESS) { if (i.hSong == song[at]) j = at; else for (int q = 0; q < count; q++) if (song[q] == i.hSong) { j = q; break; } }
 #ifdef TEST_GUIDE

@@ -3,3 +3,9 @@ xbox/console.txt
 jupiter-examples.zip
 node_modules/
 !plugins/ffmpeg/own/xenon/vc1/build/
+# Made on each machine from the user's own copy of the old system: never published (tools/blades.mjs)
+xbox/media/blades.bin
+xbox/media/blades_font.bin
+xbox/media/guide/
+xbox/media/neon_*
+xbox/neon/

@@ -140,6 +140,18 @@ static void load()                                                              
     atlas = new D3DTexture; UINT base, mip; XGSetTextureHeaderEx(w, n, 1, 0, D3DFMT_L8, 0, 0, 0, XGHEADER_CONTIGUOUS_MIP_OFFSET, 0, atlas, &base, &mip); BYTE* mem = place(atlas, base, mip, assets); XGTileTextureLevel(w, n, 0, XGGetGpuFormat(D3DFMT_L8), 0, mem, NULL, p, w, NULL); XGOffsetResourceAddress(atlas, mem); XPhysicalFree(f);
     CHECK(dev->CreateTexture(TEXTURE, TEXTURE, 1, 0, D3DFMT_LIN_L8, 0, &signs, NULL)); bell = CreateEvent(NULL, FALSE, FALSE, NULL); HANDLE t = CreateThread(NULL, 128 * 1024, maker, NULL, CREATE_SUSPENDED, NULL); XSetThreadProcessor(t, 3); SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL); ResumeThread(t); CloseHandle(t);
 }
+struct Font { Glyph glyph[CELLS]; signed char kern[FACES][CHARS][CHARS]; float w, h, em, spread; D3DTexture* atlas; }; static Font* other; static bool worn;   // a second font, for another look (blades.h): lies ready, and wear() trades it with the one in use
+static bool bring(const char* path)
+{
+    if (other) return true; DWORD size; BYTE* f = readFile(path, size); const DWORD* h = (const DWORD*)f; const UINT w = h[1], n = h[2]; Font* o = new Font; if (size < 24 || h[0] != 0x48554431 || h[3] != CHARS || size != 24 + sizeof o->glyph + sizeof o->kern + w * n) { XPhysicalFree(f); delete o; return false; }
+    o->w = (float)w; o->h = (float)n; o->em = (float)h[4]; o->spread = (float)h[5]; const BYTE* p = f + 24; memcpy(o->glyph, p, sizeof o->glyph); p += sizeof o->glyph; memcpy(o->kern, p, sizeof o->kern); p += sizeof o->kern;
+    o->atlas = new D3DTexture; UINT base, mip; XGSetTextureHeaderEx(w, n, 1, 0, D3DFMT_L8, 0, 0, 0, XGHEADER_CONTIGUOUS_MIP_OFFSET, 0, o->atlas, &base, &mip); BYTE* mem = place(o->atlas, base, mip, assets); XGTileTextureLevel(w, n, 0, XGGetGpuFormat(D3DFMT_L8), 0, mem, NULL, p, w, NULL); XGOffsetResourceAddress(o->atlas, mem); XPhysicalFree(f); other = o; return true;
+}
+static void wear(bool second)                                                            // drawing thread, before anything is laid out
+{
+    if (!other || second == worn) return; worn = second; static Font t; memcpy(t.glyph, glyph, sizeof glyph); memcpy(t.kern, kern, sizeof kern); t.w = atlasW; t.h = atlasH; t.em = atlasEm; t.spread = atlasSpread; t.atlas = atlas;
+    memcpy(glyph, other->glyph, sizeof glyph); memcpy(kern, other->kern, sizeof kern); atlasW = other->w; atlasH = other->h; atlasEm = other->em; atlasSpread = other->spread; atlas = other->atlas; *other = t;
+}
 static void bind(int i, D3DTexture* t)                                                   // a texture of letters, for the shaders of hud and media
 {
     dev->SetTexture(i, t); dev->SetSamplerState(i, D3DSAMP_MINFILTER, D3DTEXF_LINEAR); dev->SetSamplerState(i, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR); dev->SetSamplerState(i, D3DSAMP_MIPFILTER, D3DTEXF_NONE); dev->SetSamplerState(i, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP); dev->SetSamplerState(i, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
@@ -149,6 +161,8 @@ static void bind(int i, D3DTexture* t)                                          
 // ---- a line of text: where every letter goes. Everything in em, from the start of the line; y downwards from the base line
 struct Spot { float x, y, w, h, u0, v0, u1, v1, gain; };                                 // u0 above 1.5: in the texture of signs, 2 to the right. gain: how sharp the edge is, for one pixel to the em
 enum { LINE = 300 }; static Spot spot[LINE];
+static float pixels;                                                                     // above 0: every letter takes whole pixels, as the old dashboard sets text; the number of pixels to the em. Set only around calls of that look
+static float step(float adv) { return pixels > 0 ? ceilf(adv * pixels - .02f) / pixels : adv; }
 static int own1(UINT c) { const BYTE b = own(c); return !b ? -1 : b < 32 ? '?' - 32 : b - 32; }
 static float lay(int face, const char* t, int& n, Spot* o = spot)                        // the width; n letters in o. Drawing thread only
 {
@@ -159,7 +173,7 @@ static float lay(int face, const char* t, int& n, Spot* o = spot)               
         if (a >= 0)
         {
             const Glyph& g = glyph[face * CHARS + a]; if (before >= 0) pen += kern[face][before][a] / 512.0f; before = a;
-            if (g.w) { s.x = pen + g.left; s.y = g.top; s.w = g.w / atlasEm; s.h = g.h / atlasEm; s.u0 = g.x / atlasW; s.v0 = g.y / atlasH; s.u1 = (g.x + g.w) / atlasW; s.v1 = (g.y + g.h) / atlasH; s.gain = 2 * atlasSpread / atlasEm; n++; } pen += g.adv; continue;
+            if (g.w) { s.x = pen + g.left; s.y = g.top; s.w = g.w / atlasEm; s.h = g.h / atlasEm; s.u0 = g.x / atlasW; s.v0 = g.y / atlasH; s.u1 = (g.x + g.w) / atlasW; s.v1 = (g.y + g.h) / atlasH; s.gain = 2 * atlasSpread / atlasEm; n++; } pen += step(g.adv); continue;
         }
         before = -1; const Place* p = find(c[i]); if (!p || p->state != READY) { pen += c[i] >= 0x2E80 && c[i] < 0xFB00 ? 1 : .55f; continue; } const Sign& q = p->s; const int at = (int)(p - place_);
         if (q.w) { const float u = (float)(at % ACROSS * SIDE), v = (float)(at / ACROSS * SIDE); s.x = pen + q.left; s.y = q.top; s.w = q.w / q.em; s.h = q.h / q.em; s.u0 = 2 + u / TEXTURE; s.v0 = v / TEXTURE; s.u1 = 2 + (u + q.w) / TEXTURE; s.v1 = (v + q.h) / TEXTURE; s.gain = 2 * SPREAD / q.em; n++; } pen += q.adv;
@@ -171,7 +185,7 @@ static int fitting(int face, float size, const char* t, float room)             
 {
     float w = 0; int before = -1; const char *s = t, *good = t; while (const UINT c = next(s))
     {
-        const int a = own1(c); if (a >= 0) { w += glyph[face * CHARS + a].adv + (before >= 0 ? kern[face][before][a] / 512.0f : 0); before = a; } else { before = -1; if (!dropped(c)) { const Place* p = find(c); w += p && p->state == READY ? p->s.adv : c >= 0x2E80 && c < 0xFB00 ? 1 : .55f; } } if (w * size > room) break; good = s;
+        const int a = own1(c); if (a >= 0) { w += step(glyph[face * CHARS + a].adv) + (before >= 0 ? kern[face][before][a] / 512.0f : 0); before = a; } else { before = -1; if (!dropped(c)) { const Place* p = find(c); w += p && p->state == READY ? p->s.adv : c >= 0x2E80 && c < 0xFB00 ? 1 : .55f; } } if (w * size > room) break; good = s;
     }
     return (int)(good - t);
 }

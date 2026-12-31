@@ -63,18 +63,25 @@ function field(poly) {
 }
 const circle = (r, dir) => [...Array(96).keys()].map(i => { const a = dir * i * Math.PI / 48; return [r * Math.cos(a), r * Math.sin(a)]; });
 
-const css = fs.readFileSync(path.join(ex, 'shared/fonts.css'), 'utf8'), faces = [500, 600].map(w => { const m = css.match(new RegExp(`'Oxanium';font-weight:${w};src:url\\(data:font/woff2;base64,([^)]+)`)); if (!m) throw Error('Oxanium ' + w + ' not found'); return font(Buffer.from(m[1], 'base64')); });
-const cells = [], lost = new Set(); for (const F of faces) F.id = c => F.map[c] || (lost.add(c), F.map[63]);   // what the font lacks shows as a question mark
-for (const F of faces) for (const c of CHARS) { const id = F.id(c); if (c > 159 && c < 256 && !F.map[c]) throw Error('no glyph for ' + c); const o = flatten(F.outline(id), EM / F.upm); cells.push({ ...(o.length ? field(o) : { w: 0, h: 0, ox: 0, oy: 0 }), adv: F.adv(id) / F.upm }); }
-cells.push({ ...field([circle(26.9, 1), circle(23.1, -1)]), adv: 0 });                    // button ring, two texels per pixel: radius 12.5, stroke 1.9
-cells.push({ px: new Uint8Array(64).fill(255), w: 8, h: 8, ox: 0, oy: 0, adv: 0 });      // solid, for every flat shape
-let x = 0, y = 0, row = 0; for (const c of [...cells].sort((a, b) => b.h - a.h)) { if (x + c.w > W) { x = 0; y += row + 1; row = 0; } c.x = x; c.y = y; x += c.w + 1; row = Math.max(row, c.h); }
-const H = 1 << Math.ceil(Math.log2(y + row)), atlas = Buffer.alloc(W * H); for (const c of cells) for (let j = 0; j < c.h; j++) for (let i = 0; i < c.w; i++) atlas[(c.y + j) * W + c.x + i] = c.px[j * c.w + i];
+// Writes one atlas for two faces, each with { upm, map, outline, adv, kern }. tools/blades.mjs uses it as well, with another font.
+export function bake(faces, file, preview) {
+  const cells = [], lost = new Set(); for (const F of faces) F.id = c => F.map[c] || (lost.add(c), F.map[63]);   // what the font lacks shows as a question mark
+  for (const F of faces) for (const c of CHARS) { const id = F.id(c); if (c > 159 && c < 256 && !F.map[c]) throw Error('no glyph for ' + c); const o = flatten(F.outline(id), EM / F.upm); cells.push({ ...(o.length ? field(o) : { w: 0, h: 0, ox: 0, oy: 0 }), adv: F.adv(id) / F.upm }); }
+  cells.push({ ...field([circle(26.9, 1), circle(23.1, -1)]), adv: 0 });                    // button ring, two texels per pixel: radius 12.5, stroke 1.9
+  cells.push({ px: new Uint8Array(64).fill(255), w: 8, h: 8, ox: 0, oy: 0, adv: 0 });      // solid, for every flat shape
+  let x = 0, y = 0, row = 0; for (const c of [...cells].sort((a, b) => b.h - a.h)) { if (x + c.w > W) { x = 0; y += row + 1; row = 0; } c.x = x; c.y = y; x += c.w + 1; row = Math.max(row, c.h); }
+  const H = 1 << Math.ceil(Math.log2(y + row)), atlas = Buffer.alloc(W * H); for (const c of cells) for (let j = 0; j < c.h; j++) for (let i = 0; i < c.w; i++) atlas[(c.y + j) * W + c.x + i] = c.px[j * c.w + i];
 
-// header: magic, width, height, characters per face, em, spread; glyphs: u16 x y w h, float left, top, advance (em = 1); kerning: s8 [2][N][N] in 1/512 em; atlas
-const head = Buffer.alloc(24); [0x48554431, W, H, N, EM, SPREAD].forEach((v, i) => head.writeUInt32BE(v, i * 4));
-const gl = Buffer.alloc(cells.length * 20); cells.forEach((c, i) => { [c.x, c.y, c.w, c.h].forEach((v, k) => gl.writeUInt16BE(v, i * 20 + k * 2)); [c.ox / EM, c.oy / EM, c.adv].forEach((v, k) => gl.writeFloatBE(v, i * 20 + 8 + k * 4)); });
-const kn = Buffer.alloc(2 * N * N); let used = 0; faces.forEach((F, f) => CHARS.forEach((a, i) => CHARS.forEach((b, j) => { const v = Math.max(-128, Math.min(127, Math.round(F.kern(F.id(a), F.id(b)) / F.upm * 512))); if (v) used++; kn.writeInt8(v, (f * N + i) * N + j); })));
-fs.writeFileSync(path.join(here, '../media/hud.bin'), Buffer.concat([head, gl, kn, atlas]));
-console.log(`atlas ${W}x${H}, ${y + row} rows used, ${cells.length} cells, ${used} kerning pairs, AV ${kn.readInt8((33 * N) + 54)}/512 em, not in the font: ${[...lost].filter(c => c).map(c => c.toString(16)).join(" ") || "none"}`);
-if (process.argv[3]) fs.writeFileSync(process.argv[3], Buffer.concat([Buffer.from(`P5 ${W} ${H} 255\n`), atlas]));
+  // header: magic, width, height, characters per face, em, spread; glyphs: u16 x y w h, float left, top, advance (em = 1); kerning: s8 [2][N][N] in 1/512 em; atlas
+  const head = Buffer.alloc(24); [0x48554431, W, H, N, EM, SPREAD].forEach((v, i) => head.writeUInt32BE(v, i * 4));
+  const gl = Buffer.alloc(cells.length * 20); cells.forEach((c, i) => { [c.x, c.y, c.w, c.h].forEach((v, k) => gl.writeUInt16BE(v, i * 20 + k * 2)); [c.ox / EM, c.oy / EM, c.adv].forEach((v, k) => gl.writeFloatBE(v, i * 20 + 8 + k * 4)); });
+  const kn = Buffer.alloc(2 * N * N); let used = 0; faces.forEach((F, f) => CHARS.forEach((a, i) => CHARS.forEach((b, j) => { const v = Math.max(-128, Math.min(127, Math.round(F.kern(F.id(a), F.id(b)) / F.upm * 512))); if (v) used++; kn.writeInt8(v, (f * N + i) * N + j); })));
+  fs.writeFileSync(file, Buffer.concat([head, gl, kn, atlas]));
+  console.log(`atlas ${W}x${H}, ${y + row} rows used, ${cells.length} cells, ${used} kerning pairs, AV ${kn.readInt8((33 * N) + 54)}/512 em, not in the font: ${[...lost].filter(c => c).map(c => c.toString(16)).join(" ") || "none"}`);
+  if (preview) fs.writeFileSync(preview, Buffer.concat([Buffer.from(`P5 ${W} ${H} 255\n`), atlas]));
+}
+
+if (path.resolve(process.argv[1] || '') === fileURLToPath(import.meta.url)) {
+  const css = fs.readFileSync(path.join(ex, 'shared/fonts.css'), 'utf8'), faces = [500, 600].map(w => { const m = css.match(new RegExp(`'Oxanium';font-weight:${w};src:url\\(data:font/woff2;base64,([^)]+)`)); if (!m) throw Error('Oxanium ' + w + ' not found'); return font(Buffer.from(m[1], 'base64')); });
+  bake(faces, path.join(here, '../media/hud.bin'), process.argv[3]);
+}

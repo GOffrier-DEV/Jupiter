@@ -5,7 +5,9 @@
 #include "hud_ps.h"
 namespace hud
 {
-enum { ROWS = 6, COUNTED = 12, PLACES = 64, MAX_VERTS = 9000, COVER = media_cover::COVER_SIDE };
+static int ROWS = 6;                                                                    // rows of a list on screen; another look has its own number
+static struct Skin { void (*build)(const Frame&); void (*draw)(const Frame&); bool (*steal)(const Frame&, int step, int down, WORD& hit); } *skin;   // a whole other look (blades.h): it draws everything itself, the behaviour below stays. steal: true = it used the pad for something of its own
+enum { COUNTED = 12, PLACES = 64, MAX_VERTS = 12000, COVER = media_cover::COVER_SIDE };
 using letters::MEDIUM; using letters::SEMI; using letters::RING; using letters::SOLID; using letters::Glyph; using letters::glyph; using letters::atlas; using letters::atlasW; using letters::atlasH; using letters::atlasSpread; using letters::width; using letters::fitting;
 using shell::Page; using shell::Row;
 static const char* const kTabs[WORLDS] = { "Games", "Homebrew", "Media", "Profile", "System" };
@@ -512,9 +514,9 @@ static void update(const Frame& f)
     if (shell::toastLine.serial != s.toastSerial) { s.toastSerial = shell::toastLine.serial; __lwsync(); strcpy_s(s.toastText, shell::toastLine.text); s.toastFor = 2.4f + strlen(s.toastText) * .045f; s.idle = 0; }
     s.toast = toward(s.toast, s.toastFor > 0 && !hidden ? 1.0f : 0.0f, dt / .25f); s.toastFor -= dt;
 
-    const WORD hit = f.pressed, dir = direction(f); const int page = f.rt > 100 ? 1 : f.lt > 100 ? -1 : 0;
+    WORD hit = f.pressed; const WORD dir = direction(f); const int page = f.rt > 100 ? 1 : f.lt > 100 ? -1 : 0;
     const bool any = (hit & ~XINPUT_GAMEPAD_BACK) || dir || page; bool wake = false;
-    if (any || leaving || s.away || asked || working || shell::acting) { wake = s.idle > 20; s.idle = 0; } else s.idle += dt;
+    if (any || leaving || s.away || asked || working || shell::acting) { wake = s.idle > 20 && !skin; s.idle = 0; } else s.idle += dt;
     s.quiet = toward(s.quiet, s.idle > 20 ? 1.0f : 0.0f, dt / (s.idle > 20 ? .8f : .16f)); s.drift = follow(s.drift, s.idle > 3 ? 1.0f : 0.0f, dt, 1.8f);
     if (!asked && hit & XINPUT_GAMEPAD_LEFT_SHOULDER) s.bump[0] = 1; if (!asked && hit & XINPUT_GAMEPAD_RIGHT_SHOULDER) s.bump[1] = 1;
     for (int k = 0; k < 2; k++) s.bump[k] = toward(s.bump[k], 0, dt / .25f); s.flash = toward(s.flash, 0, dt / .12f); s.nudge = follow(s.nudge, 0, dt, 16);
@@ -538,6 +540,7 @@ static void update(const Frame& f)
     }
     else
     {
+        if (ready && skin && skin->steal(f, step, down, hit)) step = turn = 0;
         if (ready && p.count && (step || turn))                                          // a fresh press wraps round, holding stops at the ends
         {
             const int by = turn ? page * ROWS : down * (step == 2 && s.heldFor > 4 && p.count > 100 ? 2 : 1), to = stepFrom(p, sel, by, !turn && step == 1);
@@ -549,7 +552,7 @@ static void update(const Frame& f)
         if (!(f.held & XINPUT_GAMEPAD_A) || !hold || !ready) s.holding = false;
         if (s.holding) { if ((s.hold += dt / .8f) >= 1) { s.hold = 1; s.holding = false; go = true; } } else if (!shell::acting && !s.away) s.hold = toward(s.hold, 0, dt / .15f);
         const int side = f.held & XINPUT_GAMEPAD_DPAD_RIGHT || f.lx > (mu.side ? 14000 : 20000) && abs(f.lx) > abs(f.ly) ? 1 : f.held & XINPUT_GAMEPAD_DPAD_LEFT || f.lx < (mu.side ? -14000 : -20000) && abs(f.lx) > abs(f.ly) ? -1 : 0;   // the player: left and right choose a button, the triggers are the songs before and after
-        if (side && side != mu.side && p.player && ready) { const int to = max(0, min(BUTTONS - 1, mu.focus + side)); if (to != mu.focus) { mu.focus = to; heard.move = true; } } mu.side = side;
+        if (side && side != mu.side && p.player && ready && !skin) { const int to = max(0, min(BUTTONS - 1, mu.focus + side)); if (to != mu.focus) { mu.focus = to; heard.move = true; } } mu.side = side;
         const int song = !p.player || !ready ? 0 : page && page != mu.page ? page : go && (mu.focus == BEFORE_ || mu.focus == AFTER_) ? mu.focus - PLAY_ : 0; mu.page = page; if (song) { go = false; if (shell::press(t, song > 0 ? XINPUT_GAMEPAD_DPAD_RIGHT : XINPUT_GAMEPAD_DPAD_LEFT)) { mu.bump[song > 0] = 1; s.flash = 1; heard.select = true; } }
         if (hit & XINPUT_GAMEPAD_START && open && !asked && settled) { if (p.player) { shell::back(t); heard.back = true; } else if (mu.f.loaded && shell::openPlayer(t)) heard.select = true; }   // from anywhere to the player, and back
         const WORD b = go ? !p.player ? XINPUT_GAMEPAD_A : mu.focus == SHUFFLE_ ? XINPUT_GAMEPAD_X : mu.focus == REPEAT_ ? XINPUT_GAMEPAD_Y : mu.focus == STOP_ ? XINPUT_GAMEPAD_BACK : XINPUT_GAMEPAD_A : ready && hit & XINPUT_GAMEPAD_X ? XINPUT_GAMEPAD_X : ready && hit & XINPUT_GAMEPAD_Y ? XINPUT_GAMEPAD_Y : 0;
@@ -569,17 +572,19 @@ static void update(const Frame& f)
     { static int a = -1, b = -1, c = -1, d = -1, e = -1; const int st = p.state; if (settled && (a != t || b != s.deep || c != view || d != st || e != shell::systemUi)) { sys::logf("hud: %u tab %d depth %d %s row %d %s%s\n", f.index, t, s.deep, st == shell::LOADING ? "loading" : st == shell::FAILED ? "failed" : "ready", view, n ? p.rows[view].name : "-", shell::systemUi ? " SYSTEM UI" : ""); a = t; b = s.deep; c = view; d = st; e = shell::systemUi; } }
     LARGE_INTEGER q0, q1, qf; QueryPerformanceCounter(&q0); static float slow, sum; static UINT most;
 #endif
-    out = stream.lock(); used = 0; for (int i = 0; i < PLACES; i++) place_[i].gain = dt / .16f; build(f); stream.unlock(); drawn = used; bringPicture();
+    out = stream.lock(); used = 0; for (int i = 0; i < PLACES; i++) place_[i].gain = dt / .16f; if (skin) skin->build(f); else build(f); stream.unlock(); drawn = used; bringPicture();
 #ifdef TEST_FAKE
     QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf); { const float ms = (q1.QuadPart - q0.QuadPart) * 1000.0f / qf.QuadPart; if (f.index > 20 && ms > slow) slow = ms; sum += ms; most = max(most, drawn); if (f.index % 300 == 299) { sys::logf("hud: %u of %u vertices, cpu %.2f ms, worst %.2f\n", most, (UINT)MAX_VERTS, sum / 300, slow); sum = slow = 0; most = 0; } }
 #endif
 }
 
-static void draw(const Frame&)                                                           // after post::render, into the 10-bit target
+static void state()
 {
-    if (!drawn) return;
     dev->SetRenderState(D3DRS_ZENABLE, FALSE); dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE); dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE); dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE); dev->SetRenderState(D3DRS_HALFPIXELOFFSET, TRUE);
     dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE); dev->SetRenderState(D3DRS_HIGHPRECISIONBLENDENABLE, TRUE); dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA); dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA); dev->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+}
+static void bind()
+{
     dev->SetVertexDeclaration(decl); stream.bind(0); dev->SetVertexShader(vs); dev->SetPixelShader(ps); dev->SetTexture(0, atlas); dev->SetTexture(1, sheet); letters::bind(2, letters::signs); dev->SetTexture(3, covers);
     for (int i = 0; i < 4; i++)
     {
@@ -587,6 +592,11 @@ static void draw(const Frame&)                                                  
         dev->SetSamplerState(i, D3DSAMP_MINFILTER, D3DTEXF_LINEAR); dev->SetSamplerState(i, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR); dev->SetSamplerState(i, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
         dev->SetSamplerState(i, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP); dev->SetSamplerState(i, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
     }
+}
+static void rest() { dev->SetRenderState(D3DRS_HALFPIXELOFFSET, FALSE); dev->SetTexture(0, NULL); dev->SetTexture(1, NULL); dev->SetTexture(2, NULL); dev->SetTexture(3, NULL); dev->SetStreamSource(0, NULL, 0, 0); dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE); }
+static void draw(const Frame& f)                                                         // after post::render, into the 10-bit target
+{
+    if (skin) { skin->draw(f); return; } if (!drawn) return; state(); bind();
 #ifdef TEST_HUD_COST                                                                     // test builds: what one drawing costs, from the time forty take with nothing else on the GPU
     if (tick % 150 == 149)
     {
@@ -596,6 +606,6 @@ static void draw(const Frame&)                                                  
     }
 #endif
     dev->DrawPrimitive(D3DPT_QUADLIST, 0, drawn / 4);
-    dev->SetRenderState(D3DRS_HALFPIXELOFFSET, FALSE); dev->SetTexture(0, NULL); dev->SetTexture(1, NULL); dev->SetTexture(2, NULL); dev->SetTexture(3, NULL); dev->SetStreamSource(0, NULL, 0, 0); dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    rest();
 }
 }

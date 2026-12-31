@@ -66,12 +66,15 @@ static Assets assets;
 #include "tab_media.h"
 #include "tab_profile.h"
 #include "presence.h"
+static D3DPRESENT_PARAMETERS pp;                                                         // how the device was made; the settings change it with the resolution
 #include "tab_system.h"
 #include "hud.h"
+#include "neon_visual.h"
+#include "blades.h"
+#include "guide_old.h"
 #include "sound.h"
 #include "film_trial.h"
 
-static D3DPRESENT_PARAMETERS pp;
 static void createDevice()
 {
     ZeroMemory(&pp, sizeof pp);
@@ -224,7 +227,7 @@ void __cdecl main()
 #define LOAD(m) { const DWORD t = GetTickCount(); moment("> " #m); m::load(); char s[64]; sprintf_s(s, "load " #m " %u ms\n", GetTickCount() - t); OutputDebugStringA(s); }
     LOAD(ships); LOAD(planets); LOAD(sky); LOAD(debris); LOAD(fx); LOAD(events); LOAD(post);
     shell::tabs[0] = &tab_games::tab; shell::tabs[1] = &tab_homebrew::tab; shell::tabs[2] = &tab_media::tab; shell::tabs[3] = &tab_profile::tab; shell::tabs[4] = &tab_system::tab;
-    plugins::mfParts = &media_supply::parts; plugins::wrap(); shell::onLeave = leaveAll; LOAD(letters); media::load(&pp); LOAD(shell); LOAD(hud);
+    plugins::mfParts = &media_supply::parts; plugins::wrap(); shell::onLeave = leaveAll; LOAD(letters); media::load(&pp); LOAD(shell); LOAD(hud); LOAD(blades);
 #ifndef TEST_FILM_MEMORY
     LOAD(sound);
 #endif
@@ -256,15 +259,16 @@ void __cdecl main()
         { static const char script[] = QUOTE(TEST_PAD); static UINT at = 0, n = 0; static char page; static int hold = TEST_WAIT; if (--hold <= 0 && at < sizeof script - 1) { const char k = script[at++]; n = k == 'H' ? 3 * TEST_STEP : k == 'G' ? 28 : k == 'J' ? 180 : min(4, TEST_STEP - 1); hold = k == 'W' ? 3 * TEST_STEP : k == 'H' ? 4 * TEST_STEP : k == 'G' ? 40 : k == 'J' ? 200 : k == 'Q' ? 5 : TEST_STEP; page = k; snap = k == 'S'; static WORD key;
             key = k == 'U' ? XINPUT_GAMEPAD_DPAD_UP : k == 'D' || k == 'J' ? XINPUT_GAMEPAD_DPAD_DOWN : k == '<' ? XINPUT_GAMEPAD_DPAD_LEFT : k == '>' ? XINPUT_GAMEPAD_DPAD_RIGHT : k == 'A' || k == 'H' || k == 'Q' || k == 'G' ? XINPUT_GAMEPAD_A : k == 'B' ? XINPUT_GAMEPAD_B : k == 'X' ? XINPUT_GAMEPAD_X : k == 'Y' ? XINPUT_GAMEPAD_Y : k == 'L' ? XINPUT_GAMEPAD_LEFT_SHOULDER : k == 'R' ? XINPUT_GAMEPAD_RIGHT_SHOULDER : k == 'M' ? XINPUT_GAMEPAD_START : 0; scripted = key; if (at == sizeof script - 1) OutputDebugStringA("PAD script done\n"); } if (page == 'G' && hold == 14) snap = true; if (n) { n--; b |= scripted; if (page == 'Z') lt = 255; if (page == 'V') rt = 255; } }
 #endif
-        b = shell::pad(b); if (shell::systemUi) lx = ly = lt = rt = 0; WORD hit = b & ~was; was = b; bool full = media::fullscreen();
+        b = shell::pad(b); if (shell::systemUi) lx = ly = lt = rt = 0; WORD hit = b & ~was; was = b; if (neon_visual::shown) { neon_visual::input(hit); hit = b = 0; } else if (hit & XINPUT_GAMEPAD_RIGHT_THUMB && !media::fullscreen() && shell::page(d.tab)->player && neon_visual::can()) { neon_visual::open(); hit = 0; } bool full = media::fullscreen() || neon_visual::shown;
 #ifdef TEST_FILM_MEMORY
         full = film_test::step(d, frame);
 #endif
         if (film_trial::on) hit |= film_trial::button();
         const bool waits = filmWaits(); if (waits) { hit = b = 0; lx = ly = lt = rt = 0; }
         const bool stay = full || waits || shell::asking();   // a question holds the ship where it is
-        if (!stay && hit & XINPUT_GAMEPAD_LEFT_SHOULDER) d.go(d.tab - 1);
-        if (!stay && hit & XINPUT_GAMEPAD_RIGHT_SHOULDER) d.go(d.tab + 1);
+        const bool plain = blades::wear(); if (plain && frame > 600) old_guide::load(); static bool wasPlain; if (wasPlain && !plain) { ships::shadowDirty = true; post::irisReady = false; } wasPlain = plain;   // another look, without the scene behind it
+        if (plain) { d.fl.on = false; if (!stay) blades::turn(d.tab, hit); }
+        else { if (!stay && hit & XINPUT_GAMEPAD_LEFT_SHOULDER) d.go(d.tab - 1); if (!stay && hit & XINPUT_GAMEPAD_RIGHT_SHOULDER) d.go(d.tab + 1); }
         if (!full && hit & XINPUT_GAMEPAD_BACK) settings::now.timing ^= 1; bool stats = settings::now.timing != 0;
 #ifdef TEST_TOUR
         { static float wait; if ((wait += dt) > 2.5f) { wait = 0; d.go(d.tab + 1); } }
@@ -284,10 +288,10 @@ void __cdecl main()
         static Frame f; fillFrame(f, d, dt, hit, frame); f.held = b; f.lx = lx; f.ly = ly; f.lt = lt; f.rt = rt; presence::page = d.tab; shell::pump();                                // update() never calls the GPU except to fill a Stream
         if (film_trial::on) film_trial::gpuBegin(); media::update(f); letters::step(); if (leaveAsked) { media::leave(); InterlockedExchange(&leaveAsked, 0); }
         // In a film nothing may clear, draw or resolve between Swap and media::update: the first drawing after Swap makes the GPU wait for the screen, and a player that decodes on the GPU needs just that time
-        if (full || media::fullscreen()) { sound::update(f); media::draw(f); dev->InsertFence(); /* hands all of it to the GPU now, not after the wait below */ } else {   // full: the button that closed a film must not reach the interface as well
-        planets::update(f); ships::update(f); debris::update(f); fx::update(f); events::update(f); sky::update(f); hud::update(f); sound::update(f);
+        if (full || media::fullscreen() || neon_visual::shown) { sound::update(f); if (neon_visual::shown) neon_visual::draw(); else media::draw(f); dev->InsertFence(); /* hands all of it to the GPU now, not after the wait below */ } else {   // full: the button that closed a film must not reach the interface as well
+        neon_visual::frame(); if (!plain) { planets::update(f); ships::update(f); debris::update(f); fx::update(f); events::update(f); sky::update(f); } hud::update(f); sound::update(f);
         dev->InsertCallback(D3DCALLBACK_IMMEDIATE, onGpu, 0); bool fresh; const bool sceneHere = film_memory::step(dt, filmWaits(), fresh); if (fresh) { ships::shadowDirty = true; post::irisReady = false; }
-        if (sceneHere)
+        if (sceneHere && !plain)
         {
             if (partsHere() & P_shadow) ships::preScene(f);
             renderScene(f);
@@ -306,7 +310,7 @@ void __cdecl main()
         media::present();
         if (snap) { static int n; savePicture(front[frame % 3], n++); }
         if (film_trial::on) film_trial::gpuEnd();
-        dev->Swap(front[frame % 3], NULL); if (!frame) moment("picture");
+        dev->Swap(front[frame % 3], NULL); change::frame(); if (!frame) moment("picture");
         if (++frame % 300 == 0) { char s[128]; sprintf_s(s, "frame %u  gpu %.2f ms  worst %.2f ms  cpu %.2f ms  drops %u\n", frame, gpuMs, worst, cpuMs, drops); OutputDebugStringA(s); worst = 0; }
     }
 }

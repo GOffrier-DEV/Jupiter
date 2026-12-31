@@ -11,8 +11,9 @@ struct Values
     int discord, discordMusic, discordFilms, discordGames, discordCovers;                          // 0 or 1: show on Discord at all, and what of it
     int tab;                                                                            // world shown at the start
     int loud;                                                                           // 0..20: the volume of the music, in steps of 5%
+    int skin;                                                                           // 0 Jupiter, 1..3 the blades of the old dashboard, in its three colourings; counts only where their file is, see blades.h
 };
-static const Values kDefault = { 10, 1, 1, 1, 0, 0, 2, 2, 0, 1, 1, 1, 0, 0, 20 };
+static const Values kDefault = { 10, 1, 1, 1, 0, 0, 2, 2, 0, 1, 1, 1, 0, 0, 20, 0 };
 static Values now = kDefault;
 static const DWORD kNoFile = 0xffffffff;                                              // GetFileAttributes: not there
 static volatile LONG music;                                                             // 1 while the user's own music plays (set about once a second by tab_system)
@@ -20,7 +21,7 @@ static volatile LONG music;                                                     
 static const struct { const char* key; int Values::*at; int low, high; } kKeys[] = {
     { "volume", &Values::volume, 0, 10 }, { "duck", &Values::duck, 0, 1 }, { "horror", &Values::horror, 0, 1 }, { "blur", &Values::blur, 0, 1 }, { "fahrenheit", &Values::fahrenheit, 0, 1 },
     { "timing", &Values::timing, 0, 1 }, { "shake", &Values::shake, 0, 2 }, { "dust", &Values::dust, 0, 2 }, { "tab", &Values::tab, 0, 4 },
-    { "discord", &Values::discord, 0, 1 }, { "discord_music", &Values::discordMusic, 0, 1 }, { "discord_films", &Values::discordFilms, 0, 1 }, { "discord_games", &Values::discordGames, 0, 1 }, { "discord_covers", &Values::discordCovers, 0, 1 }, { "music_volume", &Values::loud, 0, 20 } };
+    { "discord", &Values::discord, 0, 1 }, { "discord_music", &Values::discordMusic, 0, 1 }, { "discord_films", &Values::discordFilms, 0, 1 }, { "discord_games", &Values::discordGames, 0, 1 }, { "discord_covers", &Values::discordCovers, 0, 1 }, { "music_volume", &Values::loud, 0, 20 }, { "skin", &Values::skin, 0, 3 } };
 enum { KEYS = sizeof kKeys / sizeof *kKeys };
 
 // what the scene and the sound multiply with

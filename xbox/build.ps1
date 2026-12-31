@@ -1,5 +1,5 @@
 # Builds build\jupiter.xex with the installed XDK. Usage: .\build.ps1 [-Debug] [-Out dir] [-Define X=1,Y]
-param([switch]$Debug, [string]$Out, [string[]]$Define = @())
+param([switch]$Debug, [switch]$Public, [string]$Out, [string[]]$Define = @())
 $ErrorActionPreference = 'Stop'
 $x = $env:XEDK; if (-not $x) { throw 'XEDK is not set: install the Xbox 360 SDK first.' }
 $bin = Join-Path $x 'bin\win32'; $here = $PSScriptRoot; $out = if ($Out) { $Out } else { Join-Path $here 'build' }
@@ -18,6 +18,8 @@ foreach ($f in Get-ChildItem (Join-Path $here 'shaders') -Filter *.hlsl) {
 }
 $opt = if ($Debug) { @('/Od','/D_DEBUG','/MTd') } else { @('/Ox','/DNDEBUG','/MT') }
 $lib = if ($Debug) { 'd3dx9d.lib','d3d9d.lib','xgraphicsd.lib','xapilibd.lib','xaudiod2.lib','xmcored.lib' } else { 'd3dx9.lib','d3d9.lib','xgraphics.lib','xapilib.lib','xaudio2.lib','xmcore.lib' }
+# the visualizer of the user's own dashboard, only on the machine that has it and never in a release: tools\neon.mjs
+$neon = Join-Path $here 'neon\neon.obj'; $hasNeon = -not $Public -and (Test-Path $neon); if ($hasNeon) { $Define += 'JUPITER_NEON' }
 Run 'cl.exe' (@('/nologo','/c','/W3','/WX','/Zi','/GR-','/D_XBOX','/DXBOX','/fp:fast',"/I$out","/Fo$out\main.obj","/Fd$out\jupiter.pdb") + $opt + @(($Define -join ',') -split ',' | Where-Object { $_ } | ForEach-Object { "/D$_" }) + (Join-Path $here 'src\main.cpp'))
 $lib += if ($Debug) { 'xavd.lib','xhttpd.lib','xauthd.lib','xonlined.lib' } else { 'xav.lib','xhttp.lib','xauth.lib','xonline.lib' }
 # The film player's functions that choose decoders and open files get other names in a copy of their object, so that the player calls ours: see src\media_supply.h and media_reader.h
@@ -26,7 +28,8 @@ if (-not (Test-Path "$out\xmflookup.obj") -or (Get-Item "$out\xmflookup.obj").La
   Run 'link.exe' @('/lib', '/nologo', "/extract:$part", "/out:$out\xmflookup.tmp", $xav); $latin = [Text.Encoding]::GetEncoding(28591); $t = $latin.GetString([IO.File]::ReadAllBytes("$out\xmflookup.tmp")); $n = $t.Replace('?XmfCreateDecoder@@YAJABU_GUID@@0', '?XmfCreateDecodeX@@YAJABU_GUID@@0').Replace('?XmfCreateMediaSource@@YAJPAUIMFByteStream', '?XmfCreateMediaSourcX@@YAJPAUIMFByteStream')
   if ($n -ceq $t) { throw 'xav.lib is another version' }; [IO.File]::WriteAllBytes("$out\xmflookup.obj", $latin.GetBytes($n)); Remove-Item "$out\xmflookup.tmp"
 }
-Run 'link.exe' (@('/nologo','/DEBUG','/OPT:REF','/OPT:ICF','/XEX:NO',"/OUT:$out\jupiter.exe","/PDB:$out\jupiter.pdb",'/PDBALTPATH:jupiter.pdb',"/MAP:$out\jupiter.map","$out\main.obj", "$out\xmflookup.obj") + $lib + 'xboxkrnl.lib')
-Run 'imagexex.exe' @('/nologo','/TITLEID:0xFFFE07D1','/WORKSPACE:0x100000',"/OUT:$out\jupiter.xex","$out\jupiter.exe")
+Run 'link.exe' (@('/nologo','/DEBUG','/OPT:REF','/OPT:ICF','/XEX:NO',"/OUT:$out\jupiter.exe","/PDB:$out\jupiter.pdb",'/PDBALTPATH:jupiter.pdb',"/MAP:$out\jupiter.map","$out\main.obj", "$out\xmflookup.obj") + @(if ($hasNeon) { $neon }) + $lib + 'xboxkrnl.lib')
+# privilege 0: an open disc tray does not throw the program out, as for the console's own dashboard
+Run 'imagexex.exe' @('/nologo','/TITLEID:0xFFFE07D1','/WORKSPACE:0x100000','/PRIVILEGE:0',"/OUT:$out\jupiter.xex","$out\jupiter.exe")
 Copy-Item -Recurse -Force (Join-Path $here "media") $out
 Get-Item "$out\jupiter.xex" | Select-Object Name, Length

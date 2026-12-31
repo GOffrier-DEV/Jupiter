@@ -56,7 +56,7 @@ namespace tab_games
 {
 using namespace games;
 enum { L_XBOX, L_360, L_XNA, L_ALL, L_ARCADE, L_DISC, L_KINECT, L_DEMO, L_INDIE, LOGOS };             // media\logo_*.png, in this order
-enum { TOP, ALL, ARCADES, INDIES, DEMOS, DETAILS, PLAY_DISC, NOTHING, DEVKITS, DISCS, ORIGINALS, KINECTS, FOLDERS };
+enum { TOP, ALL, ARCADES, INDIES, DEMOS, DETAILS, PLAY_DISC, NOTHING, DEVKITS, DISCS, ORIGINALS, KINECTS, FOLDERS, RECENTS };
 // The kinds of game the stock dashboard tells apart (its content types and the Kinect mark), except that extracted games and Games on Demand are both simply Xbox 360.
 static const struct Kind { int id; const char *name, *none; int logo; } kKinds[] = {
     { ALL, "All games", "No games found. The folders to look in are listed in folders.txt next to Jupiter.", L_ALL }, { FOLDERS, "Xbox 360", "No Xbox 360 games found. The folders to look in are listed in folders.txt next to Jupiter.", L_360 }, { ARCADES, "Arcade", "No arcade games on this console.", L_ARCADE }, { INDIES, "Indie games", "No indie games on this console.", L_INDIE },
@@ -88,7 +88,7 @@ static void loadLogos()
     for (int i = 0; i < LOGOS; i++) { char p[64]; sprintf_s(p, "game:\\media\\logo_%s.png", n[i]); if (GetFileAttributesA(p) != 0xFFFFFFFF) logo[i] = readFile(p, logoSize[i]); }
 }
 static short logoOf(int k) { return logo[k] ? shell::image(0x4C4F474F00000000ull + k, logo[k], logoSize[k]) : -1; }
-static short picture(const Game& g) { return g.icon.bytes ? shell::image(g.key, g.icon.bytes, g.icon.size) : logoOf(devkit(g) ? L_XNA : g.original || g.type == T_ORIGINAL ? L_XBOX : g.type == T_ARCADE ? L_ARCADE : g.type == T_INDIE || g.type == T_XNA ? L_INDIE : g.type == T_DEMO ? L_DEMO : L_360); }
+static short picture(const Game& g) { return g.icon.bytes ? shell::image(g.key + g.icon.size, g.icon.bytes, g.icon.size) : logoOf(devkit(g) ? L_XNA : g.original || g.type == T_ORIGINAL ? L_XBOX : g.type == T_ARCADE ? L_ARCADE : g.type == T_INDIE || g.type == T_XNA ? L_INDIE : g.type == T_DEMO ? L_DEMO : L_360); }
 static bool devkit(const Game& g) { return devFolder(g.path); }   // where development tools put programs
 static bool inGroup(const Game& g, int group) { if (g.hidden) return false; switch (group) { case ALL: return g.type != T_DEMO; case ARCADES: return g.type == T_ARCADE; case INDIES: return g.type == T_INDIE || g.type == T_XNA; case DEMOS: return g.type == T_DEMO; case DISCS: return g.type == T_DISC; case ORIGINALS: return g.type == T_ORIGINAL || g.original; case KINECTS: return g.facts.kinect != 0; case FOLDERS: return ((!g.type && !g.original) || g.type == T_DEMAND) && !devkit(g); case DEVKITS: return devkit(g); } return false; }
 static int number(int group) { int n = 0; for (int i = 0; i < count; i++) n += inGroup(*list[i], group); return n; }
@@ -98,20 +98,33 @@ struct Recent { const Played* p; Game* g; };
 static int __cdecl byTime(const void* a, const void* b) { return -CompareFileTime(&((Recent*)a)->p->last, &((Recent*)b)->p->last); }
 static void showName(char* s, int cap, const Game& g) { bool more = false; for (int i = 0; i < count; i++) if (!list[i]->hidden && list[i]->facts.title == g.facts.title && list[i]->facts.disc != g.facts.disc) more = true; if (g.facts.discs > 1 && more) _snprintf_s(s, cap, _TRUNCATE, "%s (disc %u)", g.name(), g.facts.disc); else strncpy_s(s, cap, g.name(), _TRUNCATE); }
 
+static int recent(Recent* r)                                                             // the games on this console that were played, the last one first
+{
+    int n = 0; for (int i = 0; i < playedCount && n < MAX_GAMES; i++) { if (!played[i].last.dwHighDateTime || !played[i].title) continue; for (int k = 0; k < count; k++) if (!list[k]->hidden && !devkit(*list[k]) && list[k]->facts.title == played[i].title) { r[n].p = &played[i]; r[n++].g = list[k]; break; } } qsort(r, n, sizeof *r, byTime); return n;
+}
 static void top(shell::Page& p)
 {
     strcpy_s(p.title, "Games"); strcpy_s(p.a, "Play"); strcpy_s(p.x, "Details"); if (disc.media) { shell::Row* r = p.add("Play disc", "%s", disc.name); r->id = PLAY_DISC; if (disc.icon.bytes) r->image = shell::image(disc.title, disc.icon.bytes, disc.icon.size); }
-    static Recent r[MAX_GAMES]; int n = 0; for (int i = 0; i < playedCount && n < MAX_GAMES; i++) { if (!played[i].last.dwHighDateTime || !played[i].title) continue; for (int k = 0; k < count; k++) if (!list[k]->hidden && !devkit(*list[k]) && list[k]->facts.title == played[i].title) { r[n].p = &played[i]; r[n++].g = list[k]; break; } }
-    qsort(r, n, sizeof *r, byTime); for (int i = 0; i < min(n, 5); i++) { char s[64], t[64]; playedText(s, sizeof s, r[i].p->last); showName(t, sizeof t, *r[i].g); shell::Row* w = p.add(t, "%s", s); w->id = DETAILS; w->data = r[i].g->key; w->image = picture(*r[i].g); }
+    static Recent r[MAX_GAMES]; const int n = recent(r);
+    if (settings::now.skin > 0 && n) { shell::Row* w = p.add("Recently played", ""); w->id = RECENTS; w->flags = shell::PAGE; }   // a list of its own in the Blades look
+    for (int i = 0; i < min(n, 5); i++) { char s[64], t[64]; playedText(s, sizeof s, r[i].p->last); showName(t, sizeof t, *r[i].g); shell::Row* w = p.add(t, "%s", s); w->id = DETAILS; w->data = r[i].g->key; w->image = picture(*r[i].g); }
     for (int i = 0; i < KINDS; i++) { const int k = number(kKinds[i].id); if (!k && kKinds[i].id != ALL && !kAllKinds) continue; shell::Row* w = k ? p.add(kKinds[i].name, "%d installed", k) : p.add(kKinds[i].name, "%s", complete ? "None installed" : "Looking for games"); w->id = kKinds[i].id; w->flags = shell::PAGE; w->image = logoOf(kKinds[i].logo); }
 }
 static void group(shell::Page& p)
 {
+    if (p.kind == RECENTS)
+    {
+        static Recent r[MAX_GAMES]; const int n = recent(r); strcpy_s(p.title, "Recently played"); strcpy_s(p.a, "Play"); strcpy_s(p.x, "Details"); for (int i = 0; i < min(n, (int)shell::MAX_IMAGES / 2); i++) { char s[64], t[64]; playedText(s, sizeof s, r[i].p->last); showName(t, sizeof t, *r[i].g); shell::Row* w = p.add(t, "%s", s); w->id = DETAILS; w->data = r[i].g->key; w->image = picture(*r[i].g); } if (!n) strcpy_s(p.note, "No game was played yet"); return;
+    }
     if (!scanning && complete && GetTickCount() - lastScan > 60000) scan();              // games copied over the network announce themselves to nobody
     static Game* g[MAX_GAMES]; int n = 0; for (int i = 0; i < count; i++) if (inGroup(*list[i], p.kind)) g[n++] = list[i]; qsort(g, n, sizeof *g, byName); strcpy_s(p.title, kindOf(p.kind).name);
     if (!n) { strcpy_s(p.note, complete ? kindOf(p.kind).none : "Looking for games"); return; } strcpy_s(p.a, "Play"); strcpy_s(p.x, "Details"); strcpy_s(p.y, "Delete");
     if (p.kind == DEVKITS) strcpy_s(p.tip, "These typically only run on a devkit, or on a retail console with the HvP plugin running.");
     for (int i = 0; i < min(n, (int)shell::MAX_ROWS); i++) { char s[32] = "", t[64]; if (g[i]->sized) sizeText(s, sizeof s, g[i]->size); showName(t, sizeof t, *g[i]); char where[32]; strcpy_s(where, place(*g[i])); if (!s[0]) where[0] = (char)toupper(where[0]); shell::Row* r = p.add(t, s[0] ? "%s, %s" : "%s%s", s, where); r->id = DETAILS; r->data = g[i]->key; if (n <= shell::MAX_IMAGES / 2) r->image = picture(*g[i]); }
+}
+static const char* sort(ULONGLONG key, const char* other)                                // the kind of one game, in the words of the old dashboard
+{
+    const Game* g = find(key); return !g ? other : devkit(*g) ? "Devkit" : g->original || g->type == T_ORIGINAL ? "Xbox Originals" : g->type == T_ARCADE ? "Xbox LIVE Arcade" : g->type == T_DEMO ? "Demos" : g->type == T_INDIE || g->type == T_XNA ? "XNA Creators Club" : "Xbox 360 Games";
 }
 static void info(shell::Page& p, const char* name, const char* format, ...) { char s[64]; va_list a; va_start(a, format); _vsnprintf_s(s, _TRUNCATE, format, a); va_end(a); if (strlen(s) > 26) { p.add(name, "%s", s)->id = NOTHING + p.count; return; } char t[96]; sprintf_s(t, "%s: %s", name, s); p.add(t)->id = NOTHING + p.count; }   // short facts can be read without choosing the row
 static void details(shell::Page& p)
