@@ -6,7 +6,10 @@
 extern "C" void WINAPI HalOpenCloseODDTray(DWORD open);                                  // the old dashboard passes 1 while the tray is shut or closing (states 0 and 1) and 0 while it is out or opening (2 and 3)
 namespace blades
 {
-enum { FOCUS, SELECT, BACK, SWITCH, LANDED = SWITCH + 4, OPENED, CLOSED, NOTHING, CUES }; static UINT cues; static struct Sound { const BYTE* at; DWORD bytes; } sound[CUES]; static void cue(int c) { cues |= 1u << c; }   // the order in tools/blades.mjs
+enum { FOCUS, SELECT, BACK, SWITCH, THIRD = SWITCH + 4, OPENED, CLOSED, NOTHING, CUES }; static UINT cues; static struct Sound { const BYTE* at; DWORD bytes; } sound[CUES]; static void cue(int c) { cues |= 1u << c; }
+// How loud, in decibels, out of the old dashboard's pages (dashmain.xui); -12 is what a sound has without a word about it, like all buttons. Changing blades plays the same sound twice at once, at -32 and at -30
+static float loudness(int c) { return c >= SWITCH && c < THIRD ? powf(10, -32 / 20.0f) + powf(10, -30 / 20.0f) : powf(10, (c == THIRD ? -28 : c == OPENED || c == CLOSED ? -22 : -12) / 20.0f); }
+   // the order in tools/blades.mjs
 struct Node                                                                              // one object of the original pages; written by tools/blades.mjs, all big-endian
 {
     int kid, kids, visual, shape, fill, blend, anchor, show, tag, own, ramp, stop, stops, track, tracks, kind, data, text, icon, style, shadow;   // kind 1 text, 2 picture. data: which text or picture of the control it shows, unless it has its own
@@ -166,9 +169,10 @@ static struct Mark { int sel, was; float since; const Row* rows; } mark_[WORLDS 
 static void start(const float* k, float r) { frame_ = k[0]; last = k[1]; rate = r; playing = true; }
 static void plan(float dt, int want, bool in)
 {
-    if (playing) { frame_ += dt * 60 * rate; if (frame_ < last) return; frame_ = last; playing = false; if (booting) { booting = false; cue(LANDED); } }
+    static const float kHeard[BLADES][2] = { { 1263, 0 }, { 497, 0 }, { 581, 534 }, { 0, 0 }, { 1101, 0 } };   // while a blade comes up at the start: where the second level is heard closing, and the third
+    if (playing) { const float was = frame_; frame_ += dt * 60 * rate; if (booting) for (int i = 0; i < 2; i++) { const float k = kHeard[at_][i]; if (k && was <= k && frame_ > k) cue(i ? THIRD : CLOSED); } if (frame_ < last) return; frame_ = last; playing = false; booting = false; }
     if (opened && (want != at_ || !in)) { if (deep.depth) return; start(kClose[at_], 1); opened = false; cue(CLOSED); }
-    else if (!opened && want != at_) { const int d = want > at_ ? 1 : -1; static int turn_; start(d > 0 ? kRight[at_] : kLeft[at_ - 1], abs(want - at_) > 1 ? 2.0f : 1.0f); at_ += d; cue(SWITCH + turn_++ % 4); }
+    else if (!opened && want != at_) { const int d = want > at_ ? 1 : -1; start(d > 0 ? kRight[at_] : kLeft[at_ - 1], abs(want - at_) > 1 ? 2.0f : 1.0f); cue(SWITCH + min(at_, at_ + d)); at_ += d; }
     else if (!opened && in) { start(kOpen[at_], 1); opened = true; cue(OPENED); }
 }
 static bool sub_; static int lent = -1, lentTab, go_ = -1;                                                 // lent: the blade that shows a page of another tab, lentTab; go_: the tab to go to

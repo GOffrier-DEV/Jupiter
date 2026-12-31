@@ -70,8 +70,8 @@ static void playOld(int c)
     if (!on || !oldState && ((oldState = getOld() ? 1 : -1) < 0 ? (sys::logf("sound: the old dashboard's files cannot be played\n"), true) : false) || oldState < 0) return; const Old& o = old_[c]; const int two = o.w.wfx.nChannels == 2;
     for (int k = 0; k < 4; k++)
     {
-        IXAudio2SourceVoice* v = oldVoice[two][k]; XAUDIO2_VOICE_STATE st; v->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED); if (st.BuffersQueued) continue; float m[16] = { 0 }; if (speakers == 1) m[0] = m[1] = two ? .5f : 1; else if (two) { m[0] = 1; m[3] = 1; } else m[0] = m[1] = .7071068f;   // for every loudspeaker: how much of each channel
-        XAUDIO2_BUFFER b; ZeroMemory(&b, sizeof b); b.Flags = XAUDIO2_END_OF_STREAM; b.pAudioData = o.at; b.AudioBytes = o.bytes; b.PlayLength = o.w.PlayLength; v->SetOutputMatrix(NULL, two + 1, speakers, m); v->SetVolume(.5f); if (SUCCEEDED(v->SubmitSourceBuffer(&b))) v->Start(0); return;
+        IXAudio2SourceVoice* v = oldVoice[two][k]; XAUDIO2_VOICE_STATE st; v->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED); if (st.BuffersQueued) continue; float m[16] = { 0 }; if (speakers == 1) m[0] = m[1] = two ? .5f : 1; else if (two) { m[0] = 1; m[3] = 1; } else m[0] = m[1] = 1;   // for every loudspeaker: how much of each channel
+        XAUDIO2_BUFFER b; ZeroMemory(&b, sizeof b); b.Flags = XAUDIO2_END_OF_STREAM; b.pAudioData = o.at; b.AudioBytes = o.bytes; b.PlayLength = o.w.PlayLength; v->SetOutputMatrix(NULL, two + 1, speakers, m); v->SetVolume(blades::loudness(c)); if (SUCCEEDED(v->SubmitSourceBuffer(&b))) v->Start(0); return;
     }
 }
 static void play(int c, float volume, float pitch = 1, float pan = 0) { sample(data + clip[c].offset, clip[c].bytes, volume, pitch, pan); }

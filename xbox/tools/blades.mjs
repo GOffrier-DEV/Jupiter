@@ -160,7 +160,7 @@ const SIDE = 512, TALL = 640, sheet = Buffer.alloc(SIDE * TALL * 4), places = []
 for (let y = 0; y < TALL; y++) for (let x = 0; x < SIDE; x++) { const j = (y * SIDE + x) * 4; if (sheet[j]) continue; let s = [0, 0, 0], n = 0; for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= SIDE || Y >= TALL) continue; const i = (Y * SIDE + X) * 4; if (sheet[i]) { n++; for (let c = 0; c < 3; c++) s[c] += sheet[i + 1 + c]; } } if (n) for (let c = 0; c < 3; c++) sheet[j + 1 + c] = s[c] / n; }   // colour beside every edge, or smoothing pulls in black
 
 // ---- sounds, in the order of the enum in src/blades.h
-const SOUNDS = ['btn_Focus', 'btn_Select', 'btn_Back', 'dash_BladeSwitch_1', 'dash_BladeSwitch_2', 'dash_BladeSwitch_3', 'dash_BladeSwitch_4', 'dash_BladeLand', 'dash_2ndLevelOpen', 'dash_2ndLevelClose', 'btn_InactiveSelect'];
+const SOUNDS = ['btn_Focus', 'btn_Select', 'btn_Back', 'dash_BladeSwitch_1', 'dash_BladeSwitch_2', 'dash_BladeSwitch_3', 'dash_BladeSwitch_4', 'dash_3rdLevelClose', 'dash_2ndLevelOpen', 'dash_2ndLevelClose', 'btn_InactiveSelect'];
 const pcm = SOUNDS.map(n => fs.readFileSync(found[n.toLowerCase() + '.xma']));   // the files as they are, byte for byte: src/sound.h lets the console's own decoder play them
 
 // ---- the file: a head of numbers, then every list in the same order
