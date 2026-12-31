@@ -148,7 +148,7 @@ static struct { volatile LONG state; short w, h; BYTE timing; bool ok; } order_;
 static void picture()                                                                    // the device for the mode the console has now; what Jupiter draws keeps its size, the console scales it
 {
     XVIDEO_MODE v; XGetVideoMode(&v); const DWORD sw = v.dwDisplayWidth, sh = v.fIsWideScreen ? v.dwDisplayHeight : min(v.dwDisplayHeight, sw * 9 / 16) & ~1; dev->BlockUntilIdle(); D3DVIDEO_SCALER_PARAMETERS& k = pp.VideoScalerParameters; ZeroMemory(&k, sizeof k); k.ScalerSourceRect.x2 = outW; k.ScalerSourceRect.y2 = outH; k.ScaledOutputWidth = sw; k.ScaledOutputHeight = sh;
-    const HRESULT e = dev->Reset(&pp); dev->SetSwapMode(TRUE); dev->SetSwapCallback(onSwap); sys::logf("MODE reset %08X: output %u x %u%s, %.2f Hz, picture %d x %d scaled to %u x %u\n", e, v.dwDisplayWidth, v.dwDisplayHeight, v.fIsInterlaced ? "i" : "p", v.RefreshRate, outW, outH, sw, sh);
+    const HRESULT e = dev->Reset(&pp); dev->SetSwapMode(ahead); dev->SetSwapCallback(onSwap); sys::logf("MODE reset %08X: output %u x %u%s, %.2f Hz, picture %d x %d scaled to %u x %u\n", e, v.dwDisplayWidth, v.dwDisplayHeight, v.fIsInterlaced ? "i" : "p", v.RefreshRate, outW, outH, sw, sh);
 }
 static void frame()                                                                      // render thread, between two pictures
 {

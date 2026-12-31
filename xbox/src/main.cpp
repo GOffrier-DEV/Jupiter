@@ -33,6 +33,7 @@ static D3DTexture *front[3], *scene;   // one on screen, one waiting, one being 
 static D3DSurface *hdrRT, *depthRT, *postRT;
 
 // ---- timing: the GPU raises an interrupt when it reaches each marker
+static bool ahead = true;                                                                // pictures are drawn ahead of the screen (asynchronous swaps). Direct3D falls back to the other way by itself when the Guide opens or closes, and then the picture tears unless SynchronizeToPresentationInterval was called
 static volatile DWORD gpuStart, gpuTicks; static volatile LONG missed, syncSwaps;   // written at interrupt level: integers only, no system calls
 static void WINAPI onGpu(DWORD which) { const DWORD t = __mftb32(); if (which) gpuTicks = t - gpuStart; else gpuStart = t; }
 static void WINAPI onSwap(D3DSWAPDATA* d) { const LONG late = (LONG)(d->SwapVBlank - d->LastSwapVBlank) - 1; if (late > 0) InterlockedExchangeAdd(&missed, late); if (!(d->Flags & D3DSWAPDATA_ASYNCHRONOUS)) InterlockedIncrement(&syncSwaps); }   // missed: refreshes that showed an old picture. syncSwaps: the GPU stood still until the picture was on the screen; Direct3D does that by itself when the scaler or the gamma changes
@@ -303,6 +304,7 @@ void __cdecl main()
         }
         LARGE_INTEGER end; QueryPerformanceCounter(&end); cpuMs = (float)(end.QuadPart - now.QuadPart) * 1000 / freq.QuadPart;
         D3DSWAP_STATUS q; for (dev->QuerySwapStatus(&q); q.EnqueuedCount + 1 >= 3; dev->QuerySwapStatus(&q)) Sleep(sys::resting ? 1 : 0);   // wait for a picture that is no longer on screen
+        { static LONG ui; static DWORD since; static bool was; const DWORD n = GetTickCount(); if (ui != shell::systemUi) { ui = shell::systemUi; since = n; was = true; } if (was && !ui && n - since > 1500) was = false; const bool to = !plain && !ui && !was; if (to != ahead) dev->SetSwapMode(ahead = to); }   // in step with the screen: always in the Blades look, which has the time for it, and around the Guide
         dev->Resolve(D3DRESOLVE_RENDERTARGET0, NULL, front[frame % 3], NULL, 0, 0, NULL, 0, 0, NULL);
 #ifdef TEST_SHOTS
         shots(d, front[frame % 3]); stats = false;
@@ -310,6 +312,7 @@ void __cdecl main()
         media::present();
         if (snap) { static int n; savePicture(front[frame % 3], n++); }
         if (film_trial::on) film_trial::gpuEnd();
+        if (!ahead) dev->SynchronizeToPresentationInterval();                            // after the copy, right before the switch: the other way round the switch misses the gap between two refreshes
         dev->Swap(front[frame % 3], NULL); change::frame(); if (!frame) moment("picture");
         if (++frame % 300 == 0) { char s[128]; sprintf_s(s, "frame %u  gpu %.2f ms  worst %.2f ms  cpu %.2f ms  drops %u\n", frame, gpuMs, worst, cpuMs, drops); OutputDebugStringA(s); worst = 0; }
     }

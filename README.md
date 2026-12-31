@@ -115,7 +115,7 @@ You need Windows, the Xbox 360 SDK (21256) with `XEDK` set, and nothing else for
 ```powershell
 cd xbox
 .\build.ps1                          # build\jupiter.xex and build\media
-.\release.ps1 -Version 1.6           # clean build and build\Jupiter-1.6.zip, with the Navidrome plugin, and the FFmpeg plugin if it has been built
+.\release.ps1 -Version 1.6.1         # clean build and build\Jupiter-1.6.1.zip, with the Navidrome plugin, and the FFmpeg plugin if it has been built
 ..\presence\build.ps1               # build\presence.xex, the part that talks to Discord; needs Node.js and git the first time
 .\deploy.ps1 -Console <address>      # copies it to a console running XBDM
 ```

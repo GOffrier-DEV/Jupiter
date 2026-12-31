@@ -1,7 +1,7 @@
 // Access to system functions the public SDK does not declare. XAM exports are looked up by ordinal at run time, so a missing one is a null pointer, not a failed launch.
 #pragma once
 #include "text.h"
-#define JUPITER_VERSION "1.6"
+#define JUPITER_VERSION "1.6.1"
 extern "C" { DWORD WINAPI XexGetModuleHandle(const char* name, HANDLE* module); DWORD WINAPI XexGetProcedureAddress(HANDLE module, DWORD ordinal, void** address); }
 namespace sys
 {
