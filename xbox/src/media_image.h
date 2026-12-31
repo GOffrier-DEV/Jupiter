@@ -330,15 +330,15 @@ static Fault bmp(Input& in, int maxW, int maxH, Shrink& sh, int& w, int& h, cons
 }
 
 // Fits the picture into maxW x maxH, turned the way the camera was held. stop = set to non-zero from another thread to give up.
-static bool load(const char* path, int maxW, int maxH, Picture& out, const volatile LONG* stop)
+static bool loadFrom(Input& in, int maxW, int maxH, Picture& out, const volatile LONG* stop)   // "in" stands at its start and stays open
 {
-    memset(&out, 0, sizeof out); Input in; if (!in.open(path)) { in.close(); out.fault = UNREADABLE; return false; } BYTE sig[8]; in.read(sig, 8); if (in.end) { in.close(); out.fault = DAMAGED; return false; } in.at = 0;
+    memset(&out, 0, sizeof out); BYTE sig[8]; in.read(sig, 8); if (in.end) { out.fault = DAMAGED; return false; } in.at = 0;
     Shrink sh; memset(&sh, 0, sizeof sh); int orient = 1;
     if (sig[0] == 0xff && sig[1] == 0xd8) { Jpeg* j = new Jpeg(in, stop); j->run(maxW, maxH); if (!j->fault && j->progressive) j->picture(); out.fault = j->fault; out.fullW = j->w; out.fullH = j->h; sh = j->sh; j->sh.acc = j->sh.line = j->sh.part = NULL; j->sh.col = NULL; orient = j->orient; delete j; }
     else if (!memcmp(sig, "\x89PNG\r\n\x1a\n", 8)) out.fault = png(in, maxW, maxH, sh, out.fullW, out.fullH, stop);
     else if (sig[0] == 'B' && sig[1] == 'M') out.fault = bmp(in, maxW, maxH, sh, out.fullW, out.fullH, stop);
     else out.fault = UNSUPPORTED;
-    sh.end(); in.close(); if (out.fault) { toss(sh.px); return false; } out.px = sh.px; out.w = sh.w; out.h = sh.h;
+    sh.end(); if (out.fault) { toss(sh.px); return false; } out.px = sh.px; out.w = sh.w; out.h = sh.h;
     if (orient > 1)
     {
         const int w = sh.w, h = sh.h, tw = orient >= 5 ? h : w, th = orient >= 5 ? w : h; DWORD* t = (DWORD*)big(tw * th * 4); if (!t) return true;
@@ -347,6 +347,7 @@ static bool load(const char* path, int maxW, int maxH, Picture& out, const volat
     }
     return true;
 }
+static bool load(const char* path, int maxW, int maxH, Picture& out, const volatile LONG* stop) { Input in; if (!in.open(path)) { in.close(); memset(&out, 0, sizeof out); out.fault = UNREADABLE; return false; } const bool ok = loadFrom(in, maxW, maxH, out, stop); in.close(); return ok; }
 
 // A small picture as an uncompressed PNG, for shell::image. Returns its size; "to" needs w * h * 3 + h + 128 bytes, h * (w * 3 + 1) below 65536.
 static DWORD crc(DWORD c, const BYTE* p, DWORD n) { static DWORD t[256]; if (!t[1]) for (DWORD i = 0; i < 256; i++) { DWORD v = i; for (int k = 0; k < 8; k++) v = v & 1 ? 0xedb88320u ^ v >> 1 : v >> 1; t[i] = v; } c = ~c; while (n--) c = t[(c ^ *p++) & 255] ^ c >> 8; return ~c; }

@@ -10,6 +10,7 @@ namespace plugins_test { static void run(); }
 #ifdef TEST_DECODE
 namespace decode_test { static void run(); }
 #endif
+namespace media_image { static void* big(size_t n); }                                                       // big blocks of memory, media_image.h
 namespace plugins
 {
 using namespace homebrew;
@@ -22,7 +23,10 @@ struct Plugin
 };
 struct Page_ { int owner; JupiterPage d; char name[64], files[128]; };                   // owner -1 = free
 struct Setting { int owner; JupiterSetting d; char key[32], name[64], text[64]; int value; };
-struct Dec { int owner; JupiterDecoder d; char files[1024]; }; enum { DECODERS = 16 }; static Dec decs[DECODERS]; static CRITICAL_SECTION decDoor; struct Filmer { int owner; JupiterFilms f; }; static Filmer filmers[DECODERS]; static const JupiterMf* mfParts; static int speakers(); static bool filmsBusy(); static volatile LONG decSerial; static void (*dropped)(int owner);    // decDoor: held during every call into a decoder. dropped: the player closes what it has open
+struct Dec { int owner; JupiterDecoder d; char files[1024]; }; enum { DECODERS = 16 }; static Dec decs[DECODERS]; static CRITICAL_SECTION decDoor; struct Filmer { int owner; JupiterFilms f; }; static Filmer filmers[DECODERS]; static const JupiterMf* mfParts; static int speakers(); static bool filmsBusy(); static volatile LONG decSerial; static void (*dropped)(int owner);
+enum { SOURCES = 4 }; struct Source { int owner, plugin; JupiterMusic m; char scheme[24]; volatile LONG calls; }; static Source sources[SOURCES];   // music from somewhere else. owner -1: no new calls; plugin: whose songs are in the library; calls: how many threads are inside it now. The scheme stays, so that its songs are known as such afterwards
+static bool (*online)(); static bool (*songsOf)(int source, const JupiterSong* s, int n, bool first, bool last); static bool (*playOf)(int source, const JupiterSong* s, int n, int first, bool shuffle); static DWORD netKind = 0xFFFFFFFF, musicKind = 0xFFFFFFFF;   // the player's side, set by the media files; the kinds of the two Media pages plugins add rows to
+    // decDoor: held during every call into a decoder. dropped: the player closes what it has open
 static Plugin all[MOST]; static Page_ pages[PAGES]; static Setting sets[SETTINGS]; static bool begun, safe; static DWORD thread; static int lastTab = -1; static const shell::Tab* inner[WORLDS]; static shell::Tab outer[WORLDS];
 #if defined TEST_PAD || defined TEST_DUMP
 #define PLUGINS_DATA "game:\\testdata\\"
@@ -52,7 +56,7 @@ static void faultText(const Plugin& p, char* t, int cap) { sprintf_s(t, cap, "fa
 static void markFault(const Plugin& p) { char t[24]; faultText(p, t, sizeof t); mark(p, t); }
 
 // ---- every call into a plugin goes through call(), which survives its faults
-static void dropDecoders(int i) { bool any = false; EnterCriticalSection(&decDoor); for (int k = 0; k < DECODERS; k++) if (decs[k].owner == i) { decs[k].owner = -1; any = true; } for (int k = 0; k < DECODERS; k++) if (filmers[k].owner == i) { filmers[k].owner = -1; any = true; } LeaveCriticalSection(&decDoor); if (any) { if (dropped) dropped(i); InterlockedIncrement(&decSerial); } }
+static void dropDecoders(int i) { bool any = false; EnterCriticalSection(&decDoor); for (int k = 0; k < DECODERS; k++) if (decs[k].owner == i) { decs[k].owner = -1; any = true; } for (int k = 0; k < DECODERS; k++) if (filmers[k].owner == i) { filmers[k].owner = -1; any = true; } int gone = -1; for (int k = 0; k < SOURCES; k++) if (sources[k].plugin == i) { sources[k].owner = sources[k].plugin = -1; gone = k; any = true; } LeaveCriticalSection(&decDoor); if (gone >= 0 && songsOf) songsOf(gone, NULL, 0, true, true); if (any) { if (dropped) dropped(i); InterlockedIncrement(&decSerial); } }
 static void forget(int i) { dropDecoders(i); for (int k = 0; k < PAGES; k++) if (pages[k].owner == i) pages[k].owner = -1; for (int k = 0; k < SETTINGS; k++) if (sets[k].owner == i) sets[k].owner = -1; all[i].hear = NULL; all[i].idle = NULL; }
 struct Call { enum Op { ENTRY, START, STOP, DETAIL, FILL, ACT, OPEN, HEAR, IDLE } op; int owner; const JupiterPage* page; JupiterView* view; const JupiterRow* row; WORD button; char* text; int cap, event, value; const char* what; bool ok; int result; };
 static void carryOut(Call& c)
@@ -84,7 +88,7 @@ static bool inList(const char* s, const char* ext) { const size_t m = strlen(ext
 static bool ours(Plugin& p, const char* what) { if (GetCurrentThreadId() == thread) return true; sys::logf("PLUGIN %s: %s from another thread is refused\n", p.file, what); return false; }
 static int hPage(void* self, const JupiterPage* d)
 {
-    SELF; if (!ours(p, "page") || !d || d->size < sizeof(JupiterPage) || !d->name || (!d->fill && !d->act) || d->place < 0 || d->place > JUPITER_FILES || (d->place == JUPITER_FILES && (!d->files || !d->fill))) { sys::logf("PLUGIN %s: a page was refused\n", p.file); return 0; }
+    SELF; if (!ours(p, "page") || !d || d->size < sizeof(JupiterPage) || !d->name || (!d->fill && !d->act) || d->place < 0 || d->place > JUPITER_MUSIC || (d->place == JUPITER_FILES && (!d->files || !d->fill))) { sys::logf("PLUGIN %s: a page was refused\n", p.file); return 0; }
     for (int i = 0; i < PAGES; i++) if (pages[i].owner < 0) { Page_& g = pages[i]; g.owner = me; g.d = *d; strncpy_s(g.name, d->name, _TRUNCATE); strncpy_s(g.files, d->files ? d->files : "", _TRUNCATE); return 1; } return 0;
 }
 static Setting* find(int me, const char* key) { for (int i = 0; i < SETTINGS; i++) if (sets[i].owner == me && !strcmp(sets[i].key, key)) return &sets[i]; return NULL; }
@@ -108,6 +112,16 @@ static int hFilms(void* self, const JupiterFilms* f)
     for (int k = 0; k < DECODERS; k++) if (filmers[k].owner < 0) { EnterCriticalSection(&decDoor); ZeroMemory(&filmers[k].f, sizeof filmers[k].f); memcpy(&filmers[k].f, f, min(f->size, (DWORD)sizeof(JupiterFilms))); filmers[k].owner = me; LeaveCriticalSection(&decDoor); return 1; } return 0;
 }
 static int hSpeakers(void*) { return speakers(); }
+static int hNetwork(void*) { return online && online(); }
+static int hMusic(void* self, const JupiterMusic* m)
+{
+    SELF; bool ok = ours(p, "music") && m && m->size >= sizeof(JupiterMusic) && m->scheme && m->open && m->ready && m->close; const size_t n = ok ? strlen(m->scheme) : 0; if (n < 3 || n > 20) ok = false; for (size_t i = 0; ok && i < n; i++) if (!isalnum((BYTE)m->scheme[i])) ok = false; int at = -1;
+    if (ok) { EnterCriticalSection(&decDoor); for (int k = 0; k < SOURCES; k++) { Source& s = sources[k]; if (s.owner >= 0 && (s.owner == me || !_stricmp(s.scheme, m->scheme))) { at = -1; break; } if (s.owner < 0 && !s.calls && (at < 0 || !_stricmp(s.scheme, m->scheme) || sources[at].scheme[0] && !s.scheme[0] && _stricmp(sources[at].scheme, m->scheme))) at = k; } if (at >= 0) { Source& s = sources[at]; s.m = *m; strcpy_s(s.scheme, m->scheme); s.plugin = s.owner = me; } LeaveCriticalSection(&decDoor); }
+    if (at < 0) sys::logf("PLUGIN %s: its music was refused\n", p.file); return at >= 0;
+}
+static int mySource(int me) { for (int k = 0; k < SOURCES; k++) if (sources[k].owner == me) return k; return -1; }
+static int hSongs(void* self, const JupiterSong* s, int n, int first, int last) { SELF; (void)p; const int k = mySource(me); return k >= 0 && songsOf && (s || !n) && songsOf(k, s, n, first != 0, last != 0); }
+static int hPlay(void* self, const JupiterSong* s, int n, int first, int shuffle) { SELF; const int k = mySource(me); return ours(p, "play") && k >= 0 && playOf && s && n > 0 && first >= 0 && first < n && playOf(k, s, n, first, shuffle != 0); }
 static int hListen(void* self, void (*fn)(int, int, const char*, void*), void* user) { SELF; (void)me; p.hearUser = user; p.hear = fn; return 1; }
 static int hIdle(void* self, int (*fn)(void*), void* user) { SELF; (void)me; p.idleUser = user; p.idle = fn; return 1; }
 static JupiterRow* hAdd(JupiterView* v, const char* name, const char* detail)
@@ -116,7 +130,7 @@ static JupiterRow* hAdd(JupiterView* v, const char* name, const char* detail)
 }
 static void hLog(void* self, const char* t) { SELF; (void)me; sys::logf("[%s] %s\n", p.file, t); }
 static void hToast(void*, const char* t) { shell::toast("%s", t); }
-static void hRefresh(void* self) { SELF; (void)me; p.stale = 1; }
+static void hRefresh(void* self) { SELF; (void)me; InterlockedExchange(&p.stale, 1); shell::ring(); }
 static int hAsk(void* self, const char* t, const char* yes, const char* no, int hold) { SELF; (void)me; return ours(p, "ask") && shell::ask(t, yes, no, hold != 0); }
 static int hProgress(void* self, const char* t, float part) { SELF; (void)me; return ours(p, "progress") && shell::progress(t, part); }
 static void hProgressEnd(void* self) { SELF; (void)me; if (ours(p, "progressEnd")) shell::progressEnd(); }
@@ -146,9 +160,10 @@ static int hWrite(void* self, const char* path, const void* b, DWORD n) { SELF; 
 static int hTab(void*) { return shell::front; }
 
 // ---- loading
+static bool emptied(int i, Source* s) { for (int t = 0; t < 1600; t++) { bool any = false; for (int k = 0; k < SOURCES; k++) if (s[k].calls) any = true; if (!any) return true; Sleep(10); } sys::logf("PLUGIN %s still works for the player, it stays loaded\n", all[i].file); return false; }
 static bool dropFilms(int i); static bool stop(int i, State next)                          // false: a film is still busy, nothing was changed
 {
-    Plugin& p = all[i]; if (p.module && p.state != FAULT && !dropFilms(i)) return false; dropDecoders(i); if (p.state == ON_ && p.info) { Call c = make(Call::STOP, i); if (!call(c)) return true; } forget(i); if (p.module && p.state != FAULT) { FreeLibrary(p.module); p.module = NULL; } p.info = NULL; free(p.saved); p.saved = NULL; p.state = next; p.why[0] = 0; for (int t = 0; t < WORLDS; t++) shell::refresh(t); return true;
+    Plugin& p = all[i]; if (p.module && p.state != FAULT && !dropFilms(i)) return false; const bool source = mySource(i) >= 0; dropDecoders(i); if (p.state == ON_ && p.info) { Call c = make(Call::STOP, i); if (!call(c)) return true; } forget(i); if (p.module && p.state != FAULT && (!source || emptied(i, sources))) { FreeLibrary(p.module); p.module = NULL; } p.info = NULL; free(p.saved); p.saved = NULL; p.state = next; p.why[0] = 0; for (int t = 0; t < WORLDS; t++) shell::refresh(t); return true;
 }
 static bool refuse(int i, const char* why) { Plugin& p = all[i]; sys::logf("PLUGIN %s: %s\n", p.file, why); if (!stop(i, REFUSED)) { dropDecoders(i); p.state = REFUSED; } strncpy_s(p.why, why, _TRUNCATE); mark(p, NULL); return false; }
 static bool said(const char* s) { return s && *s; }
@@ -157,7 +172,7 @@ static bool start(int i)
     Plugin& p = all[i]; if (p.module) { strcpy_s(p.why, "Restart Jupiter to load it again"); return false; }   // it was kept after a fault, because something may still point into it: a second try must not free it
      const DWORD t = GetTickCount(); Xex x; if (!readXex(p.path, x)) return refuse(i, "This is not a program file"); if (!x.isDll()) return refuse(i, "This is a program, not a plugin"); { char was[24] = ""; lookUp(listText, p.file, was, sizeof was); mark(p, !strcmp(was, "starting") ? "starting2" : "starting"); moment("plugin"); }
     ZeroMemory(&p.host, sizeof p.host); JupiterHost& h = p.host; h.size = sizeof h; h.api = JUPITER_API; h.self = &p; h.version = JUPITER_VERSION; h.folder = p.folder; h.page = hPage; h.setting = hSetting; h.listen = hListen; h.idle = hIdle; h.add = hAdd; h.log = hLog; h.toast = hToast; h.refresh = hRefresh; h.ask = hAsk; h.progress = hProgress;
-    h.progressEnd = hProgressEnd; h.keyboard = hKeyboard; h.image = hImage; h.launch = hLaunch; h.number = hNumber; h.text = hText; h.setNumber = hSetNumber; h.setText = hSetText; h.read = hRead; h.release = hRelease; h.write = hWrite; h.tab = hTab; h.decoder = hDecoder; h.films = hFilms; h.mf = mfParts; h.speakers = hSpeakers;
+    h.progressEnd = hProgressEnd; h.keyboard = hKeyboard; h.image = hImage; h.launch = hLaunch; h.number = hNumber; h.text = hText; h.setNumber = hSetNumber; h.setText = hSetText; h.read = hRead; h.release = hRelease; h.write = hWrite; h.tab = hTab; h.decoder = hDecoder; h.films = hFilms; h.mf = mfParts; h.speakers = hSpeakers; h.network = hNetwork; h.music = hMusic; h.songs = hSongs; h.play = hPlay;
     p.module = LoadLibrary(p.path); if (!p.module && GetLastError() == ERROR_INVALID_ADDRESS) { char q[PATH]; strcpy_s(q, p.path); q[strlen(q) - 4] = 0; strcat_s(q, ".alt.xex"); if (exists(q)) p.module = LoadLibrary(q); else SetLastError(ERROR_INVALID_ADDRESS); }   // its place in memory is taken: the same plugin, linked for another one
     if (!p.module) { char s[96]; const DWORD e = GetLastError(); if (e == ERROR_INVALID_ADDRESS) return refuse(i, "Another plugin has its place in memory"); _snprintf_s(s, sizeof s, _TRUNCATE, "The console did not load it (error %u)", e); return refuse(i, s); }
     Call c = make(Call::ENTRY, i); if (!call(c)) return false; if (!p.info || p.info->size < sizeof(JupiterInfo) || !p.info->start) return refuse(i, "This is not a Jupiter plugin"); if (!said(p.info->name) || !said(p.info->author) || !said(p.info->licence)) return refuse(i, "It does not say its name, author and licence"); if (!said(p.info->version) || strspn(p.info->version, "0123456789.") != strlen(p.info->version)) return refuse(i, "Its version is not a number like 1.0"); if (p.info->api > JUPITER_API) return refuse(i, "It needs a newer Jupiter");
@@ -192,7 +207,7 @@ static void tell(int event, int value) { for (int i = 0; i < MOST; i++) if (all[
 static void leaving() { if (GetCurrentThreadId() == thread) tell(JUPITER_EVENT_LEAVING, 0); }
 
 // ---- sound files, for the music player and the search for songs; any thread, one call at a time
-struct Sound { int owner; JupiterDecoder d; void* sound; HANDLE file; JupiterStream in; JupiterSound about; char name[96]; };
+struct Sound { int owner; JupiterDecoder d; void* sound; HANDLE file; JupiterStream in; JupiterSound about; char name[256]; int from; JupiterMusic src; void* stream; JupiterStream given; };   // from: the source it comes from, -1 = a file; src: its functions, for as long as the stream is open; given: what the source filled in
 static int speakers()                                                                     //  what the console is set to: the digital outputs with Dolby Digital or WMA Pro carry six channels, everything else two
 {
 #ifdef TEST_SPEAKERS
@@ -211,14 +226,53 @@ static int decCall(Sound& s, int what, short* to, int n)                        
 }
 static int decoderFor(const char* path) { const char* e = strrchr(leaf(path), '.'); if (e) for (int k = 0; k < DECODERS; k++) if (decs[k].owner >= 0 && inList(decs[k].files, e + 1)) return k; return -1; }
 static bool decodes(const char* path) { EnterCriticalSection(&decDoor); const bool ok = decoderFor(path) >= 0; LeaveCriticalSection(&decDoor); return ok; }
-static void soundClose(Sound& s) { EnterCriticalSection(&decDoor); if (s.sound) decCall(s, 3, NULL, 0); s.sound = NULL; LeaveCriticalSection(&decDoor); if (s.file != INVALID_HANDLE_VALUE) CloseHandle(s.file); s.file = INVALID_HANDLE_VALUE; }
-static bool channelsOk(int n, int speakers) { return n == 1 || n == 2 || n == 6 && speakers >= 6; }
-static bool soundOpen(const char* path, Sound& s, bool any = false)                       // any: whatever its name says, for tests
+// from somewhere else: scheme:\id.suffix is the "file". A source gets a call only while calls counts it, so that its plugin is not unloaded under it
+static bool remote(const char* path) { const char* c = strchr(path, ':'); if (c && c[1] == '\\') for (int k = 0; k < SOURCES; k++) if (strlen(sources[k].scheme) == (size_t)(c - path) && !_strnicmp(sources[k].scheme, path, c - path)) return true; return false; }
+static void remotePath(char* to, int cap, int source, const JupiterSong& s) { _snprintf_s(to, cap, _TRUNCATE, "%s:\\%s.%s", sources[source].scheme, s.id, s.suffix && *s.suffix ? s.suffix : "mp3"); }
+static void remoteId(char* to, int cap, const char* path) { const char* c = strchr(path, ':'); strncpy_s(to, cap, c && c[1] ? c + 2 : "", _TRUNCATE); char* d = strrchr(to, '.'); if (d) *d = 0; }
+static int enter(const char* path) { int k = -1; const char* c = strchr(path, ':'); if (!c || c[1] != '\\') return -1; EnterCriticalSection(&decDoor); for (int i = 0; i < SOURCES; i++) if (sources[i].owner >= 0 && strlen(sources[i].scheme) == (size_t)(c - path) && !_strnicmp(sources[i].scheme, path, c - path)) { k = i; InterlockedIncrement(&sources[i].calls); break; } LeaveCriticalSection(&decDoor); return k; }
+static void leave(int k) { InterlockedDecrement(&sources[k].calls); }
+static int sourceFault(EXCEPTION_POINTERS* e, int k) { const int o = sources[k].plugin; sources[k].owner = -1; if (o < 0) return EXCEPTION_EXECUTE_HANDLER; InterlockedExchange(&all[o].broken, 1); return decFault(e, o); }   // the worker does the rest in stamp()
+static int sourceCall(Sound& s, int what, const char* id)                                   // 0 open, 1 ready, 2 close
 {
-    ZeroMemory(&s, sizeof s); s.file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL); if (s.file == INVALID_HANDLE_VALUE) return false; LARGE_INTEGER z; if (!GetFileSizeEx(s.file, &z)) z.QuadPart = 0; strncpy_s(s.name, leaf(path), _TRUNCATE);
-    s.in.user = s.file; s.in.read = fileRead; s.in.seek = fileSeek; s.in.size = z.QuadPart; s.in.name = s.name; s.in.speakers = speakers(); s.about.size = sizeof s.about; EnterCriticalSection(&decDoor); int k = decoderFor(path); for (int i = 0; any && k < 0 && i < DECODERS; i++) if (decs[i].owner >= 0) k = i; bool ok = false; if (k >= 0) { s.owner = decs[k].owner; s.d = decs[k].d; ok = decCall(s, 0, NULL, 0) > 0; } LeaveCriticalSection(&decDoor);
+    __try { switch (what) { case 0: s.stream = s.src.open(id, &s.given, s.src.user); return s.stream != NULL; case 1: return s.stream ? s.src.ready(s.stream, s.src.user) : JUPITER_NO_SERVER; default: s.src.close(s.stream, s.src.user); s.stream = NULL; return 0; } }
+    __except (sourceFault(GetExceptionInformation(), s.from)) { s.stream = NULL; return what ? JUPITER_NO_SERVER : 0; }
+}
+static int farRead(void* u, void* to, int n) { Sound& s = *(Sound*)u; if (!s.stream) return -1; __try { return s.given.read(s.given.user, to, n); } __except (sourceFault(GetExceptionInformation(), s.from)) { s.stream = NULL; return -1; } }
+static long long farSeek(void* u, long long to) { Sound& s = *(Sound*)u; if (!s.stream) return -1; __try { return s.given.seek(s.given.user, to); } __except (sourceFault(GetExceptionInformation(), s.from)) { s.stream = NULL; return -1; } }
+static void* askCover(int k, const char* id, int side, DWORD* n) { __try { return sources[k].m.cover(id, side, n, sources[k].m.user); } __except (sourceFault(GetExceptionInformation(), k)) { return NULL; } }
+static void giveCover(int k, void* b) { __try { sources[k].m.release(b, sources[k].m.user); } __except (sourceFault(GetExceptionInformation(), k)) {} }
+static void* remoteCover(const char* path, int side, DWORD& n)                              // any thread but the one that draws, may wait. From media_image::big, or NULL
+{
+    n = 0; const int k = enter(path); if (k < 0) return NULL; char id[256]; remoteId(id, sizeof id, path); void* r = NULL; void* b = sources[k].m.cover && sources[k].m.release ? askCover(k, id, side, &n) : NULL; if (b) { r = n ? media_image::big(n) : NULL; if (r) memcpy(r, b, n); giveCover(k, b); } leave(k); return r;
+}
+static int askNumbers(int k, const char* id, char* release, char* isrc) { __try { return sources[k].m.numbers(id, release, isrc, sources[k].m.user); } __except (sourceFault(GetExceptionInformation(), k)) { return 0; } }
+static void remoteNumbers(const char* path, char* release, char* isrc)                      // 40 and 16 bytes; may wait
+{
+    release[0] = isrc[0] = 0; const int k = enter(path); if (k < 0) return; char id[256], a[256] = "", b[256] = ""; remoteId(id, sizeof id, path); if (sources[k].m.numbers && askNumbers(k, id, a, b)) { a[255] = b[255] = 0; strncpy_s(release, 40, a, _TRUNCATE); strncpy_s(isrc, 16, b, _TRUNCATE); } leave(k);
+}
+static void sayPlaying(int k, const char* id, int on, int ms, int length) { __try { if (sources[k].m.playing) sources[k].m.playing(id, on, ms, length, sources[k].m.user); } __except (sourceFault(GetExceptionInformation(), k)) {} }
+static void hearing(const char* path, bool on, DWORD ms, DWORD length)                       // worker, about once a second; NULL = nothing is loaded
+{
+    static int was = -1; const int k = path ? enter(path) : -1; if (was >= 0 && was != k && sources[was].owner >= 0) sayPlaying(was, NULL, 0, 0, 0); was = k; if (k < 0) return; char id[256]; remoteId(id, sizeof id, path); sayPlaying(k, id, on, (int)ms, (int)length); leave(k);
+}
+
+static void soundClose(Sound& s) { EnterCriticalSection(&decDoor); if (s.sound) decCall(s, 3, NULL, 0); s.sound = NULL; LeaveCriticalSection(&decDoor); if (s.stream) sourceCall(s, 2, NULL); if (s.file != INVALID_HANDLE_VALUE) CloseHandle(s.file); s.file = INVALID_HANDLE_VALUE; }
+static bool channelsOk(int n, int speakers) { return n == 1 || n == 2 || n == 6 && speakers >= 6; }
+enum { FIRST = 128 * 1024 };                                                             // so much must have come before a decoder looks at a song from somewhere else
+static bool soundAsk(const char* path, Sound& s)                                            // opening in three steps: ask for the bytes, look now and then whether enough are there, let the decoder begin. Only the last one can wait
+{
+    ZeroMemory(&s, sizeof s); s.from = -1; s.file = INVALID_HANDLE_VALUE; strncpy_s(s.name, leaf(path), _TRUNCATE); if (!remote(path)) { s.file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL); if (s.file == INVALID_HANDLE_VALUE) return false; LARGE_INTEGER z; if (!GetFileSizeEx(s.file, &z)) z.QuadPart = 0; s.in.user = s.file; s.in.read = fileRead; s.in.seek = fileSeek; s.in.size = z.QuadPart; return true; }
+    if (!decodes(path)) return false; const int k = enter(path); if (k < 0) return false; s.from = k; s.src = sources[k].m; char id[256]; remoteId(id, sizeof id, path); s.given.size = -1; const bool ok = sourceCall(s, 0, id) != 0; leave(k); return ok && s.given.read && s.given.seek;
+}
+static int soundReady(Sound& s) { return s.from < 0 ? JUPITER_ALL_READY : sourceCall(s, 1, NULL); }   // as JupiterMusic::ready
+static bool soundBegin(const char* path, Sound& s, bool any = false)                       // any: whatever its name says, for tests
+{
+    if (s.from >= 0) { s.in = s.given; s.in.user = &s; s.in.read = farRead; s.in.seek = farSeek; }
+    s.in.name = s.name; s.in.speakers = speakers(); s.about.size = sizeof s.about; EnterCriticalSection(&decDoor); int k = decoderFor(path); for (int i = 0; any && k < 0 && i < DECODERS; i++) if (decs[i].owner >= 0) k = i; bool ok = false; if (k >= 0) { s.owner = decs[k].owner; s.d = decs[k].d; ok = decCall(s, 0, NULL, 0) > 0; } LeaveCriticalSection(&decDoor);
     if (ok && (s.about.rate < 1000 || s.about.rate > 48000 || !channelsOk(s.about.channels, s.in.speakers))) { sys::logf("PLUGIN %s: %d Hz, %d channels is not possible\n", all[s.owner].file, s.about.rate, s.about.channels); ok = false; } if (!ok) soundClose(s); return ok;
 }
+static bool soundOpen(const char* path, Sound& s, bool any = false) { if (!soundAsk(path, s)) { soundClose(s); return false; } for (int t = 0; t < 1000; t++) { const int r = soundReady(s); if (r == JUPITER_ALL_READY || r >= FIRST) return soundBegin(path, s, any); if (r < 0) break; Sleep(15); } soundClose(s); return false; }   // all three at once
 static int soundRead(Sound& s, short* to, int frames) { EnterCriticalSection(&decDoor); const int n = s.sound ? decCall(s, 1, to, frames) : -1; LeaveCriticalSection(&decDoor); return min(n, frames); }
 // ---- films, for media_supply.h
 static int filmFault(EXCEPTION_POINTERS* e, int owner) { InterlockedExchange(&all[owner].broken, 1); return decFault(e, owner); }
@@ -259,6 +313,7 @@ static void in(const shell::Page& p)
     ZeroMemory(&view, sizeof view); view.size = sizeof view; const bool own = mineId(p.kind); view.id = own ? p.kind & 0xffff : 0; view.data = own ? p.data : 0; view.arg = p.arg; letters::copy(view.title, sizeof view.title, p.title); strcpy_s(view.note, p.note); strcpy_s(view.tip, p.tip); strcpy_s(view.a, p.a); strcpy_s(view.x, p.x); strcpy_s(view.y, p.y);
     view.rows = lent; view.count = p.count; for (int i = 0; i < p.count; i++) lend(lent[i], p.rows[i]);
 }
+static int home(const shell::Page& p) { return p.player ? 2 : p.tab; }                     // as shell::owner: the player belongs to the Media tab wherever it is open
 static void fill(shell::Page& p)
 {
     if (mineId(p.kind))
@@ -267,31 +322,36 @@ static void fill(shell::Page& p)
         p.count = max(0, min(view.count, (int)shell::MAX_ROWS)); view.title[sizeof view.title - 1] = 0; letters::copy(p.title, sizeof p.title, view.title); strncpy_s(p.note, view.note, _TRUNCATE); strncpy_s(p.tip, view.tip, _TRUNCATE); strncpy_s(p.a, view.a, _TRUNCATE); strncpy_s(p.x, view.x, _TRUNCATE); strncpy_s(p.y, view.y, _TRUNCATE); if (view.failed) p.state = shell::FAILED;
         for (int i = 0; i < p.count; i++) { JupiterRow& l = lent[i]; shell::Row& r = p.rows[i]; l.name[sizeof l.name - 1] = l.detail[sizeof l.detail - 1] = 0; ZeroMemory(&r, sizeof r); strcpy_s(r.name, l.name); strcpy_s(r.detail, l.detail); r.flags = l.flags; r.image = l.image; r.id = ID | (DWORD)(g - pages) << 16 | (l.id & 0xffff); r.data = l.data; } return;
     }
-    if (inner[p.tab]->fill) inner[p.tab]->fill(p); else { p.state = shell::FAILED; strcpy_s(p.note, "Not available"); } const bool root = !p.kind, file = p.tab == 1 && p.kind == MANAGE_ITEM && p.state == shell::READY && !isFolder(p.arg); int first = 0;
-    for (int i = 0; i < PAGES && (root || file); i++)
+    if (inner[home(p)]->fill) inner[home(p)]->fill(p); else { p.state = shell::FAILED; strcpy_s(p.note, "Not available"); } const bool root = !p.kind, file = p.tab == 1 && p.kind == MANAGE_ITEM && p.state == shell::READY && !isFolder(p.arg), net = home(p) == 2 && p.kind == netKind, music = home(p) == 2 && p.kind == musicKind; int first = 0;
+    for (int i = 0; i < PAGES && (root || file || net || music); i++)
     {
-        Page_& g = pages[i]; if (g.owner < 0 || (root ? g.d.place != p.tab : g.d.place != JUPITER_FILES)) continue;
+        Page_& g = pages[i]; if (g.owner < 0 || g.d.place != (root ? p.tab : net ? JUPITER_NETWORK : music ? JUPITER_MUSIC : JUPITER_FILES)) continue;
         if (file) { const char* dot = strrchr(leaf(p.arg), '.'); bool fits = !strcmp(g.files, "*"); for (const char* s = g.files; dot && !fits && *s;) { fits = inList(s, dot + 1); break; } if (!fits) continue; }
-        char t[64] = ""; if (g.d.detail) { Call c = make(Call::DETAIL, g.owner); c.page = &g.d; c.text = t; c.cap = sizeof t; if (!call(c)) continue; t[63] = 0; } if (p.count >= shell::MAX_ROWS) break; if (!p.count && root) p.state = shell::READY;
+        char t[64] = ""; if (g.d.detail) { Call c = make(Call::DETAIL, g.owner); c.page = &g.d; c.text = t; c.cap = sizeof t; if (!call(c)) continue; t[63] = 0; } if (music && !t[0]) continue; if (p.count >= shell::MAX_ROWS) break; if (!p.count || net) p.state = shell::READY;
         shell::Row* r = p.add(g.name, "%s", t); r->id = ID | i << 16; r->flags = g.d.fill ? shell::PAGE : 0; if (g.d.icon) r->image = hImage(&all[g.owner], 0xFFFF0000ull + i, g.d.icon, g.d.iconBytes);
-        if (file) { shell::Row k = *r; memmove(p.rows + first + 1, p.rows + first, (p.count - 1 - first) * sizeof k); p.rows[first++] = k; }   // on a file: before copying, moving and deleting
+        if (file || net) { shell::Row k = *r; memmove(p.rows + first + 1, p.rows + first, (p.count - 1 - first) * sizeof k); p.rows[first++] = k; if (net) strcpy_s(p.a, "Open"); }   // on a file: before copying, moving and deleting; on the network page: before the servers that were found
     }
 }
 static shell::Result act(const shell::Page& p, int row, WORD button)
 {
-    const DWORD id = mineId(p.kind) ? p.kind : row >= 0 ? p.rows[row].id : 0; if (!mineId(id)) return inner[p.tab]->act ? inner[p.tab]->act(p, row, button) : shell::STAY; Page_* g = pageOf(id); if (!g) return shell::REFRESH; if (!g->d.act) return shell::STAY;
+    const DWORD id = mineId(p.kind) ? p.kind : row >= 0 ? p.rows[row].id : 0; if (!mineId(id)) return inner[home(p)]->act ? inner[home(p)]->act(p, row, button) : shell::STAY; Page_* g = pageOf(id); if (!g) return shell::REFRESH; if (!g->d.act) return shell::STAY;
     const bool own = mineId(p.kind); if (!own && button != XINPUT_GAMEPAD_A) return shell::STAY; in(p); Call c = make(Call::ACT, g->owner); c.page = &g->d; c.view = &view; c.row = own && row >= 0 ? &lent[row] : NULL; c.button = button; const bool ok = call(c);
-    return !ok ? shell::REFRESH : c.result >= shell::STAY && c.result <= shell::AWAY ? (shell::Result)c.result : shell::STAY;
+    return !ok ? shell::REFRESH : c.result >= shell::STAY && c.result <= (row >= 0 ? shell::OPEN : shell::AWAY) ? (shell::Result)c.result : shell::STAY;
 }
 static void open(const shell::Page& p, int row, char* arg)
 {
-    const DWORD id = p.rows[row].id; if (!mineId(id)) { if (inner[p.tab]->open) inner[p.tab]->open(p, row, arg); return; } if (!mineId(p.kind)) { if (p.tab == 1 && p.kind == MANAGE_ITEM) strcpy_s(arg, PATH, p.arg); return; }
+    const DWORD id = p.rows[row].id; if (!mineId(id)) { if (inner[home(p)]->open) inner[home(p)]->open(p, row, arg); return; } if (!mineId(p.kind)) { if (p.tab == 1 && p.kind == MANAGE_ITEM) strcpy_s(arg, PATH, p.arg); return; }
     Page_* g = pageOf(id); if (!g || !g->d.open) return; in(p); Call c = make(Call::OPEN, g->owner); c.page = &g->d; c.view = &view; c.row = &lent[row]; c.text = arg; call(c); arg[PATH - 1] = 0;
 }
 static DWORD stamp()                                                                     // about once a second
 {
     if (begun) { if (unsaved) saveList(); static int n = -1; const int was = n; n = look(); if (was >= 0 && n != was) shell::refresh(1); tell(JUPITER_EVENT_SECOND, 0); if (shell::front != lastTab) { lastTab = shell::front; tell(JUPITER_EVENT_TAB, lastTab); } bool stale = false; for (int i = 0; i < MOST; i++) if (InterlockedExchange(&all[i].broken, 0) && all[i].state == ON_) fault(i); for (int i = 0; i < MOST; i++) if (InterlockedExchange(&all[i].stale, 0)) stale = true; if (stale) for (int t = 0; t < WORLDS; t++) shell::refresh(t); }
     return inner[1]->stamp ? inner[1]->stamp() : 0;
+}
+static bool swift()                                                                       // refresh() shows on the tab in front at once, elsewhere with the next stamp()
+{
+    static DWORD last; bool any = false; for (int i = 0; i < MOST; i++) any |= all[i].stale == 1; if (!any) return false; if (GetTickCount() - last < 100) return true;
+    last = GetTickCount(); for (int i = 0; i < MOST; i++) InterlockedCompareExchange(&all[i].stale, 2, 1); shell::refresh(shell::front); return false;
 }
 static bool idle()
 {
@@ -310,7 +370,7 @@ static bool idle()
 }
 static void wrap()                                                                       // main thread, before the shell starts
 {
-    InitializeCriticalSection(&decDoor); for (int i = 0; i < DECODERS; i++) decs[i].owner = filmers[i].owner = -1; for (int i = 0; i < PAGES; i++) pages[i].owner = -1; for (int i = 0; i < SETTINGS; i++) sets[i].owner = -1; for (int t = 0; t < WORLDS; t++) { inner[t] = shell::tabs[t]; outer[t] = *inner[t]; outer[t].fill = fill; outer[t].act = act; outer[t].open = open; shell::tabs[t] = &outer[t]; } outer[1].stamp = stamp; outer[1].idle = idle;
+    InitializeCriticalSection(&decDoor); for (int i = 0; i < SOURCES; i++) sources[i].owner = sources[i].plugin = -1; for (int i = 0; i < DECODERS; i++) decs[i].owner = filmers[i].owner = -1; for (int i = 0; i < PAGES; i++) pages[i].owner = -1; for (int i = 0; i < SETTINGS; i++) sets[i].owner = -1; for (int t = 0; t < WORLDS; t++) { inner[t] = shell::tabs[t]; outer[t] = *inner[t]; outer[t].fill = fill; outer[t].act = act; outer[t].open = open; shell::tabs[t] = &outer[t]; } outer[1].stamp = stamp; outer[1].idle = idle;
 }
 
 // ---- Homebrew > Plugins

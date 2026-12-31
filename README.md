@@ -14,6 +14,8 @@ Everything is drawn live on the console with vertical sync at 60 Hz. The interfa
 - **Games:** recently played, the disc, all games, and one list per type (Xbox 360, Arcade, Indie, Devkit, original Xbox, Kinect, demos). Types you have no games for stay hidden.
 - **Homebrew:** a file manager, your homebrews and emulators, an FTP server, title updates, and starting any XEX
 - **Media:** films, music and pictures from the hard drive, USB drives and media servers on your network. During a film, Y shows "Stats for nerds" and BACK lists the sound tracks and subtitles to choose from. Jupiter remembers the language you chose for the next film. Titles are shown in Latin, Cyrillic, Greek, Chinese, Japanese, Korean, Hebrew, Arabic, Thai and Hindi letters
+- **Music player:** while a song plays, a small player with its cover floats at the top of the screen, and START opens the large one. The console's own guide shows every song too, with working buttons and the same volume
+- **Navidrome:** your own music server, side by side with the songs on your drives
 - **Profile:** achievements, friends, messages, party and recent players, through the console's own Xbox LIVE functions
 - **Discord:** your profile shows the game, film or song that runs on the console. Off until you switch it on
 - **System:** temperatures, fan, storage, network, settings and power
@@ -29,18 +31,26 @@ The scene then appears right after the start-up animation, and your profile is s
 
 ## Discord
 
-*Not in the 1.4 download yet: it comes with the next version, or build it yourself.*
-
-Jupiter can show on your Discord profile what the console is doing: the game with its official name, maker and picture from the Xbox LIVE catalogue, the film, or the song with its artist and album. In the menus it shows the Xbox 360 orb.
+Jupiter can show on your Discord profile what the console is doing: the game with its official name, maker and picture from the Xbox LIVE catalogue, the film, or the song with its artist and album. In the menus it shows the Xbox 360 orb, with the kind of console, its system version, your gamertag and whether it is Gold or Silver.
 
 1. Open **System > Discord** and switch on **Show what I do**.
 2. Choose **Link account**. Open discord.com/activate on a phone or PC and enter the code from the TV. The console never sees your password.
 
 - **No PC and no server in between.** The console talks to Discord itself. Jupiter may only show an activity and see your account's name; it can't read messages.
 - **It goes on during games.** `presence.xex` stays in memory until you switch the console off. It is loaded only when the setting is on, and `launch.ini` is not changed.
+- **It ends with the console.** When you turn the console off, the activity goes from your profile.
 - **You choose what shows.** Games, films and music each have their own switch. The names of your films are sent to Discord as they are on the drive.
-- **Album covers** are off until you switch them on. The console then asks Apple's public music search for the cover, which tells Apple the artist and album (or the title, for a song without an album). A song it doesn't find keeps the green notes.
+- **Album covers** are off until you switch them on. The console then looks the cover up by the numbers in the song's tags: the recording's ISRC at Deezer and the MusicBrainz release number at the Cover Art Archive. When that gives nothing, it asks the public music searches of Apple and Deezer, which tells them the artist, the album and the title. A song it doesn't find keeps the green notes.
 - **Unlinking** is on the same page, or in Discord under Settings > Authorized Apps.
+
+## Navidrome
+
+Jupiter plays the music of your own [Navidrome](https://www.navidrome.org) server. Its songs, artists and albums appear in **Media > Music** beside the ones on your drives. The plugin comes with Jupiter, and so does the FFmpeg plugin it needs to play them.
+
+1. Open **Media > Network share > Navidrome**.
+2. Enter the server's address, for example `192.168.1.20:4533` or `music.example.org`, your user name and your password, and choose **Sign in**.
+
+The same page has search, play lists, favourites, ratings, recently added and most played albums, genres, and the sound quality. [More about it](plugins/navidrome/README.md), also how to sign in with a small file instead of the on-screen keyboard.
 
 ## Plugins
 
@@ -52,7 +62,7 @@ is switched off and Jupiter goes on. [Writing one](sdk/README.md) takes a few li
 You need a console that runs unsigned programs (RGH, JTAG or a devkit). Jupiter is developed on system version 17559.
 
 1. Download the zip from the releases page.
-2. Copy the `Jupiter` folder to the console, for example into `HDD:\Homebrew`. Keep `media` and `presence.xex` next to `jupiter.xex`. The FFmpeg plugin is already in its folder `plugins`; delete it there if you don't want it.
+2. Copy the `Jupiter` folder to the console, for example into `HDD:\Homebrew`. Keep `media` and `presence.xex` next to `jupiter.xex`. The FFmpeg and Navidrome plugins are already in its folder `plugins`; delete them there if you don't want them.
 3. Start `jupiter.xex` from your current dashboard.
 
 The FTP server is off until you turn it on. Jupiter makes up its password the first time, and shows it on the FTP page.
@@ -95,7 +105,7 @@ You need Windows, the Xbox 360 SDK (21256) with `XEDK` set, and nothing else for
 ```powershell
 cd xbox
 .\build.ps1                          # build\jupiter.xex and build\media
-.\release.ps1 -Version 1.4           # clean build and build\Jupiter-1.4.zip, with the FFmpeg plugin if it has been built
+.\release.ps1 -Version 1.5           # clean build and build\Jupiter-1.5.zip, with the Navidrome plugin, and the FFmpeg plugin if it has been built
 ..\presence\build.ps1               # build\presence.xex, the part that talks to Discord; needs Node.js and git the first time
 .\deploy.ps1 -Console <address>      # copies it to a console running XBDM
 ```
@@ -108,7 +118,7 @@ The files in `xbox/media` are already made. The Node.js scripts in `xbox/tools` 
 |---|---|
 | `xbox` | The console version. [MODULES.md](xbox/MODULES.md) explains the parts and the hardware rules |
 | `sdk` | Write your own plugins: the [guide](sdk/README.md), the interface, build tools and two examples |
-| `plugins` | Plugins that belong to Jupiter: [FFmpeg](plugins/ffmpeg/README.md) |
+| `plugins` | Plugins that belong to Jupiter: [FFmpeg](plugins/ffmpeg/README.md) and [Navidrome](plugins/navidrome/README.md) |
 | `presence` | `presence.xex`, which talks to Discord, and its PC test `test.sh` |
 | `examples` | The browser prototypes it grew from. Open `examples/index.html` |
 

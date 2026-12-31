@@ -16,11 +16,11 @@
 #include <stdarg.h>
 #include <string.h>
 
-#define JUPITER_API 6                                                   // goes up when something is added; 2: decoders, 3: surround and the sound of films, 4: films, 5: what the plugin knows about the film that plays, 6: a film engine of the plugin's own. What exists never changes, so an old plugin keeps working, and Jupiter refuses a plugin that is newer than itself
+#define JUPITER_API 7                                                   // goes up when something is added; 2: decoders, 3: surround and the sound of films, 4: films, 5: what the plugin knows about the film that plays, 6: a film engine of the plugin's own, 7: the network, and music from somewhere else. What exists never changes, so an old plugin keeps working, and Jupiter refuses a plugin that is newer than itself
 
-enum { JUPITER_GAMES, JUPITER_HOMEBREW, JUPITER_MEDIA, JUPITER_PROFILE, JUPITER_SYSTEM, JUPITER_FILES };   // where a page appears: at the end of a tab, or in the file manager on the files it is for
+enum { JUPITER_GAMES, JUPITER_HOMEBREW, JUPITER_MEDIA, JUPITER_PROFILE, JUPITER_SYSTEM, JUPITER_FILES, JUPITER_NETWORK, JUPITER_MUSIC };   // where a page appears: at the end of a tab; in the file manager on the files it is for; at the top of Media > Network share; at the end of Media > Music, there only while detail() writes something
 enum { JUPITER_OPENS = 1, JUPITER_HOLD = 2, JUPITER_DIM = 4, JUPITER_SWITCH = 8, JUPITER_ON = 16, JUPITER_CAPTION = 32 };   // a row: opens a page of its own; needs A held; cannot be chosen; is a switch; the switch is on; is a caption between rows
-enum { JUPITER_STAY, JUPITER_REFRESH, JUPITER_BACK, JUPITER_AWAY };     // what happens after a button: nothing; fill the page again; close it; another program is starting
+enum { JUPITER_STAY, JUPITER_REFRESH, JUPITER_BACK, JUPITER_AWAY, JUPITER_OPEN };   // what happens after a button: nothing; fill the page again; close it; another program is starting; the row opens as a page, also one without JUPITER_OPENS
 enum { JUPITER_A = XINPUT_GAMEPAD_A, JUPITER_X = XINPUT_GAMEPAD_X, JUPITER_Y = XINPUT_GAMEPAD_Y };
 enum { JUPITER_TOGGLE, JUPITER_CHOICE, JUPITER_NUMBER, JUPITER_TEXT };  // kinds of setting
 enum { JUPITER_EVENT_SECOND, JUPITER_EVENT_TAB, JUPITER_EVENT_SETTING, JUPITER_EVENT_LEAVING };   // about once a second; another tab is shown (value = which); a setting was changed (text = its key); another program starts or the console goes off, be quick
@@ -89,6 +89,21 @@ typedef struct JupiterMf                                                // the p
     HRESULT (WINAPI* streamDescriptor)(DWORD id, DWORD types, IUnknown**, IUnknown**); HRESULT (WINAPI* presentation)(DWORD streams, IUnknown**, IUnknown**);
 } JupiterMf;
 
+// Music from somewhere else, a server for example. songs() puts it into Media > Music beside the user's own files, play() plays a list of it. Jupiter's player then asks here for the bytes; a decoder makes sound of them, so a plugin that
+// has one (FFmpeg) must be there. A song is told by its id. All calls may come from any thread, several at once, but for one stream only one at a time
+typedef struct JupiterSong { DWORD size; const char *id, *suffix, *title, *artist, *album, *albumArtist; int track, disc, ms; } JupiterSong;   // id: up to 200 letters without "\\". suffix: what the bytes are, "mp3", "opus", as a file would be called. albumArtist: may be NULL. ms: 0 = not known
+enum { JUPITER_ALL_READY = -1, JUPITER_NO_SONG = -2, JUPITER_NO_SERVER = -3 };
+typedef struct JupiterMusic
+{
+    DWORD size; const char* scheme; void* user;                         // scheme: a short word of its own, "navidrome"
+    void* (*open)(const char* id, JupiterStream* s, void* user);        // begins to load a song and returns at once. Fill in user, read and seek of s, which stays where it is until close(); size later, -1 = not known
+    int (*ready)(void* stream, void* user);                             // how many bytes can be read from the present place without waiting; ALL_READY: up to the end; NO_SONG: this one cannot be had; NO_SERVER: none can. s->size must be right when this is not 0. Never waits
+    void (*close)(void* stream, void* user);                            // read() and seek() of the stream may wait, 15 seconds at most
+    void* (*cover)(const char* id, int side, DWORD* bytes, void* user); void (*release)(void* picture, void* user);   // a PNG or JPEG of about this many pixels on a side, or NULL. May wait. release: gives it back
+    void (*playing)(const char* id, int on, int ms, int length, void* user);   // about once a second, on the plugins' thread: this song is loaded, on = it runs, ms = how much was heard. id NULL: none of yours any more
+    int (*numbers)(const char* id, char* release, char* isrc, void* user);   // may be NULL. The MusicBrainz number of the song's release (40 bytes) and the recording's ISRC (16 bytes), "" = not known, to find its cover for Discord. May wait. Returns 0: nothing known
+} JupiterMusic;                                                         // stop() must see to it that calls that still wait return soon
+
 typedef struct JupiterHost                                              // use the functions in "namespace jupiter" below; this is what they call
 {
     DWORD size, api; void* self; const char *version, *folder;
@@ -100,6 +115,7 @@ typedef struct JupiterHost                                              // use t
     int (*number)(void* self, const char* key); const char* (*text)(void* self, const char* key); int (*setNumber)(void* self, const char* key, int value); int (*setText)(void* self, const char* key, const char* value);
     void* (*read)(void* self, const char* path, DWORD most, DWORD* size); void (*release)(void* self, void* bytes); int (*write)(void* self, const char* path, const void* bytes, DWORD size);
     int (*tab)(void* self); int (*decoder)(void* self, const JupiterDecoder* d); int (*films)(void* self, const JupiterFilms* f); const JupiterMf* mf; int (*speakers)(void* self);
+    int (*network)(void* self); int (*music)(void* self, const JupiterMusic* m); int (*songs)(void* self, const JupiterSong* s, int n, int first, int last); int (*play)(void* self, const JupiterSong* s, int n, int first, int shuffle);
 } JupiterHost;
 
 typedef struct JupiterInfo                                              // what JUPITER_PLUGIN fills in. Jupiter shows all of it, and refuses a plugin without a name, version, author or licence
@@ -131,6 +147,10 @@ static bool decoder(const JupiterDecoder& d) { return jupiterHost->api >= 2 && j
 static bool films(const JupiterFilms& f) { return jupiterHost->api >= 4 && jupiterHost->films(jupiterHost->self, &f) != 0; }          // new kinds of films
 static const JupiterMf* filmParts() { return jupiterHost->api >= 4 ? jupiterHost->mf : NULL; }
 static int speakers() { return jupiterHost->api >= 4 ? jupiterHost->speakers(jupiterHost->self) : 2; }                              // (any thread) 6 when the console plays surround, otherwise 2
+static bool music(const JupiterMusic& m) { return jupiterHost->api >= 7 && jupiterHost->music(jupiterHost->self, &m) != 0; }          // songs from somewhere else, one source for each plugin
+static bool network() { return jupiterHost->api >= 7 && jupiterHost->network(jupiterHost->self) != 0; }                            // (any thread) starts the network for sockets of your own, waits up to 3 seconds. False: not connected
+static bool songs(const JupiterSong* s, int n, bool first, bool last) { return jupiterHost->songs(jupiterHost->self, s, n, first, last) != 0; }   // (any thread) the whole collection, in parts. first: begin anew; last: from now on this is what Media > Music shows. n = 0 with both: nothing. False: no more room, 16000 songs
+static bool play(const JupiterSong* s, int n, int first, bool shuffle = false) { return jupiterHost->play(jupiterHost->self, s, n, first, shuffle) != 0; }   // from act(): this list, from song number first on. False: not possible, and the user was told why
 // ---- in fill()
 static JupiterRow* add(JupiterView* v, const char* name, const char* format = "", ...) { JUPITER_FORMAT(t, 64) return jupiterHost->add(v, name, t); }
 static JupiterRow* opens(JupiterView* v, WORD id, const char* name, const char* format = "", ...) { JUPITER_FORMAT(t, 64) JupiterRow* r = jupiterHost->add(v, name, t); r->id = id; r->flags = JUPITER_OPENS; return r; }

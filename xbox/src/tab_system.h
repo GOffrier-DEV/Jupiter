@@ -83,13 +83,13 @@ static void fillTest(Page& p)
 // ---- Jupiter's own settings
 static const char *const kOff[] = { "Off", "On" }, *const kStrength[] = { "Off", "Low", "Normal" }, *const kUnit[] = { "Celsius", "Fahrenheit" }, *const kTab[] = { "Games", "Homebrew", "Media", "Profile", "System" };
 static const struct { const char* name; int settings::Values::*at; int count; const char* const* text; } kOption[] = {
-    { "Sound volume", &settings::Values::volume, 11, NULL }, { "Quieter under music", &settings::Values::duck, 2, kOff }, { "Horror events", &settings::Values::horror, 2, kOff }, { "Camera shake", &settings::Values::shake, 3, kStrength },
+    { "Sound volume", &settings::Values::volume, 11, NULL }, { "Music volume", &settings::Values::loud, 21, NULL }, { "Quieter under music", &settings::Values::duck, 2, kOff }, { "Horror events", &settings::Values::horror, 2, kOff }, { "Camera shake", &settings::Values::shake, 3, kStrength },
     { "Dust and lens streaks", &settings::Values::dust, 3, kStrength }, { "Motion blur in jumps", &settings::Values::blur, 2, kOff }, { "Temperatures in", &settings::Values::fahrenheit, 2, kUnit }, { "Start on", &settings::Values::tab, 5, kTab }, { "Timing bar", &settings::Values::timing, 2, kOff } };
 enum { OPTIONS = sizeof kOption / sizeof *kOption };
 static void fillOwn(Page& p)
 {
     strcpy_s(p.title, "Dashboard settings"); strcpy_s(p.a, "Change"); strcpy_s(p.x, "Back a step");
-    for (int i = 0; i < OPTIONS; i++) { const int v = settings::now.*kOption[i].at; Row* r = kOption[i].text ? p.add(kOption[i].name, "%s", kOption[i].text[v]) : p.add(kOption[i].name, v ? "%d of 10" : "Off", v); r->id = OPTION + i; if (kOption[i].text == kOff) r->flags = (WORD)(TOGGLE | (v ? ON : 0)); }
+    for (int i = 0; i < OPTIONS; i++) { const int v = settings::now.*kOption[i].at; Row* r = kOption[i].text ? p.add(kOption[i].name, "%s", kOption[i].text[v]) : p.add(kOption[i].name, !v ? "Off" : kOption[i].count == 21 ? "%d%%" : "%d of 10", kOption[i].count == 21 ? v * 5 : v); r->id = OPTION + i; if (kOption[i].text == kOff) r->flags = (WORD)(TOGGLE | (v ? ON : 0)); }
     p.add("Restore defaults")->id = DEFAULTS;
 }
 static void fillDiscord(Page& p)
@@ -105,7 +105,7 @@ static void fillDiscord(Page& p)
 #undef UTF
     static const struct { const char* name; int settings::Values::*at; DWORD id; } kShow[] = { { "Games", &settings::Values::discordGames, D_GAMES }, { "Films", &settings::Values::discordFilms, D_FILMS }, { "Music", &settings::Values::discordMusic, D_MUSIC } };
     p.add("What to show")->flags = HEADER; for (int i = 0; i < 3; i++) { r = p.add(kShow[i].name, v.*kShow[i].at ? "On" : "Off"); r->id = kShow[i].id; r->flags = (WORD)(TOGGLE | (v.*kShow[i].at ? ON : 0)); }
-    if (v.discordMusic) { r = p.add("Album covers, looked up at Apple", v.discordCovers ? "On" : "Off"); r->id = D_COVERS; r->flags = (WORD)(TOGGLE | (v.discordCovers ? ON : 0)); }
+    if (v.discordMusic) { r = p.add("Album covers, looked up online", v.discordCovers ? "On" : "Off"); r->id = D_COVERS; r->flags = (WORD)(TOGGLE | (v.discordCovers ? ON : 0)); }
     p.add("Unlink account")->id = D_UNLINK;
 }
 static void store() { if (!settings::save()) toast("The settings could not be saved"); }

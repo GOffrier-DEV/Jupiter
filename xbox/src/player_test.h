@@ -7,7 +7,10 @@ static int wrong; static void check(bool ok, const char* what) { if (!ok) wrong+
 static bool until(const char* title, DWORD ms) { for (const DWORD t = GetTickCount(); GetTickCount() - t < ms; Sleep(20)) { media_music::poll(); if (!strncmp(media_music::title, title, strlen(title)) && media_music::state == XMP_STATE_PLAYING) return true; } return false; }
 static void playerTest()
 {
-    static bool ran; if (ran || !now->done || !plugins::begun || now->songs.n < 6) return; ran = true; using namespace media_music; const int n = min(now->songs.n, 8000); for (int i = 0; i < n; i++) { picked[i] = &now->songs.at[i]; sys::logf("  song %d: %s, %s, %s, %u ms, track %u\n", i, picked[i]->title, picked[i]->artist, picked[i]->album, picked[i]->ms, picked[i]->track); }
+    static bool ran; if (ran || !now->done || !plugins::begun || now->songs.n < 6) return; ran = true; using namespace media_music; const int n = min(now->songs.n, (int)MOST_SONGS); for (int i = 0; i < n; i++) { picked[i] = &now->songs.at[i]; sys::logf("  song %d: %s, %s, %s, %u ms, track %u\n", i, picked[i]->title, picked[i]->artist, picked[i]->album, picked[i]->ms, picked[i]->track); }
+#if TEST_PLAYER + 0 == 3                                                                 // plays whatever is there, for looking at the player with real names and covers
+    shuffle = false; repeat = true; sys::logf("  play: %s\n", media_music::play(picked, n, 0) ? "refused" : "ok"); return;
+#endif
     check(n == 6 && !strncmp(picked[0]->title, "Piece 1", 7) && !strncmp(picked[5]->title, "Piece 6", 7), "six songs with their tags, in order"); if (n != 6) { sys::logf("PLAYER done\n"); return; } shuffle = false; repeat = true;
 #if TEST_PLAYER + 0 == 2                                                                 // only plays, for looking at the pages
     media_music::play(picked, n, 0); return;

@@ -37,11 +37,12 @@ The build date comes from the compiler. Jupiter shows all of this under Homebrew
 
 | In `start()` | |
 |---|---|
-| `jupiter::page(place, name, fill, act)` | A page at the end of a tab: `JUPITER_GAMES`, `JUPITER_HOMEBREW`, `JUPITER_MEDIA`, `JUPITER_PROFILE`, `JUPITER_SYSTEM` |
+| `jupiter::page(place, name, fill, act)` | A page at the end of a tab: `JUPITER_GAMES`, `JUPITER_HOMEBREW`, `JUPITER_MEDIA`, `JUPITER_PROFILE`, `JUPITER_SYSTEM`. `JUPITER_NETWORK` puts it at the top of Media > Network share, `JUPITER_MUSIC` at the end of Media > Music while `detail()` writes something |
 | `jupiter::filePage("txt;ini", name, fill, act)` | A page for those files. It's offered in the file manager, and `v->arg` is the file's path |
 | `jupiter::button(place, name, act)` | A row that does something at once |
 | `jupiter::toggle`, `choice`, `range`, `textSetting` | Settings. Jupiter shows, checks and saves them; read them with `jupiter::number(key)` and `jupiter::text(key)` |
 | `jupiter::decoder(d)` | New formats for the music player. Their files appear under Media > Music and play like all others. See [plugins/ffmpeg](../plugins/ffmpeg/FFmpeg.cpp) |
+| `jupiter::music(m)` | Songs from somewhere else, a server for example. `songs()` puts them into Media > Music, `play()` plays a list. Your plugin delivers the bytes, a decoder makes sound of them. See [plugins/navidrome](../plugins/navidrome/Navidrome.cpp) |
 | `jupiter::films(f)` | Films the console's player cannot open, or whose sound it cannot decode. For those who know Media Foundation, see [films.cpp](../plugins/ffmpeg/films.cpp). `f.engine` can replace that player altogether, see `JupiterFilmEngine` in [jupiter_plugin.h](jupiter_plugin.h) and [engine.cpp](../plugins/ffmpeg/engine.cpp) |
 | `jupiter::listen(fn)` | Events: once a second, another tab, a changed setting, Jupiter is closing |
 | `jupiter::idle(fn)` | Longer work in slices of 100 ms at most, while nothing else is going on |
@@ -52,6 +53,7 @@ The build date comes from the compiler. Jupiter shows all of this under Homebrew
 | `toast`, `ask`, `progress`, `keyboard` | Talk to the user |
 | `read`, `write`, `folder` | Files. `folder()` is your plugin's own folder. What is in `data` next to your source is copied there |
 | `launch`, `refresh`, `log`, `visibleTab` | Start a program, show changes, debug output |
+| `network`, `songs`, `play` | Start the network for sockets of your own; hand over songs; play them |
 
 [jupiter_plugin.h](jupiter_plugin.h) describes each one. For an icon, a changing line below the name, or `open()`, fill in a `JupiterPage` yourself.
 
@@ -60,8 +62,8 @@ The build date comes from the compiler. Jupiter shows all of this under Homebrew
 
 ## Rules
 
-- Jupiter calls you on one thread that never draws. You may read files or wait for the user there. Own threads are fine for `log`, `toast`, `refresh` and `visibleTab`
-  only, and `stop()` has to end them.
+- Jupiter calls you on one thread that never draws. You may read files or wait for the user there. Own threads are fine for `log`, `toast`, `refresh`, `visibleTab`,
+  `network` and `songs` only, and `stop()` has to end them.
 - A plugin can have as many source files as you like. `JUPITER_PLUGIN` stands in one of them.
 - `stop()` is also called when a new build arrives or the user switches the plugin off. Close what you opened.
 - Files go through the console's own functions, `CreateFile`, `ReadFile` and `WriteFile`, or `jupiter::read` and `jupiter::write`, which use them. The build refuses a

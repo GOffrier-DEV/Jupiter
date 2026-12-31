@@ -14,8 +14,8 @@ struct DashLaunch { DWORD version, command, user; BYTE rest[1008]; };
 #else
 #define POWER_REAL(what)
 #endif
-static bool off() { POWER_REAL("off"); if (!HalPowerDownToBackgroundMode) return false; shell::leave(); shell::leaving = 1; HalPowerDownToBackgroundMode(); return true; }
-static bool restart() { POWER_REAL("restart"); if (!HalReturnToFirmware) return false; shell::leave(); shell::leaving = 1; Sleep(300); HalReturnToFirmware(6); return true; }
+static bool off() { POWER_REAL("off"); if (!HalPowerDownToBackgroundMode) return false; shell::leave(); shell::leaving = 1; if (shell::onEnd) shell::onEnd(); HalPowerDownToBackgroundMode(); return true; }
+static bool restart() { POWER_REAL("restart"); if (!HalReturnToFirmware) return false; shell::leave(); shell::leaving = 1; if (shell::onEnd) shell::onEnd(); Sleep(300); HalReturnToFirmware(6); return true; }
 // The path is given outright, because "no path" means whatever program is set as the default, which may be Jupiter. XamLoaderRebootToDash is no use either: with this title ID it takes us for the dashboard and only sends a notification.
 static bool stock(DWORD command)
 {

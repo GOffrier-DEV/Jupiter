@@ -7,14 +7,14 @@ namespace shell
 enum State { LOADING, READY, FAILED };
 enum { PAGE = 1, HOLD = 2, DIM = 4, TOGGLE = 8, ON = 16, HEADER = 32 };                 // row flags: opens a page; needs A held; cannot be chosen; a switch; the switch is on; a caption between rows
 enum Result { STAY, REFRESH, BACK, AWAY, OPEN };                                        // after an action: nothing, fill this page again, close it, the console is about to leave us, open the row as a page although it is no PAGE row
-enum { MAX_ROWS = 512, MAX_DEPTH = 8, MAX_IMAGES = 1024 };
+enum { MAX_ROWS = 512, MAX_DEPTH = 8, MAX_IMAGES = 1024, PLAYER = 0x7001 };                 // PLAYER: the page kind that any tab can open, tab_media.h fills it and hud.h draws it as a whole
 struct Row { char name[128], detail[64]; WORD flags; short image; DWORD id; ULONGLONG data; };   // text as in text.h; image from shell::image or -1
 struct Page
 {
     int tab, depth; DWORD kind; ULONGLONG data; char arg[260];                          // which page: kind 0 is the tab itself, the rest is up to the tab; a child gets kind = row.id, data = row.data, arg = what the parent put in childArg
     char title[128], note[160], tip[160], a[24], x[24], y[24];                                     // note = shown when empty or failed; tip = a quiet line below the list; a, x, y = what the buttons do, empty = nothing
     State state; int count; Row* rows; char childArg[260];
-    bool pictures; char opened[128];                                                     // set by shell.h: some row has a picture; name of the row that opened this page
+    bool pictures, player; char opened[128];                                                     // set by shell.h: some row has a picture; name of the row that opened this page
     Row* add(const char* name, const char* format = "", ...)
     {
         if (count >= MAX_ROWS) return &rows[MAX_ROWS - 1]; Row& r = rows[count++]; ZeroMemory(&r, sizeof r); r.image = -1; letters::copy(r.name, sizeof r.name, name);
@@ -36,8 +36,10 @@ static const Tab* tabs[WORLDS];
 struct Dialog { volatile LONG open, answer, serial; char text[256], yes[24], no[24]; bool hold, careful; }; static Dialog dialog;   // hud draws it and sets answer: 1 yes, 2 no. careful = the safe answer is chosen at first
 struct Work { volatile LONG on, cancel; char text[96]; float part; }; static Work work;  // progress line; part < 0 = unknown length
 struct Toast { volatile LONG serial; char text[128]; }; static Toast toastLine;
+static void (*onEnd)();                                                                  // the console is about to go off or start again
 static void (*onStart)(const char* name);                                               // another program is about to start; NULL: it did not after all
 static void (*onLeave)(); static void leave() { if (onLeave) onLeave(); }                // called by whatever is about to start another program or switch off: servers and players shut down here
+static void (*often)();                                                                 // optional, five times a second while the worker has nothing to do
 static volatile LONG leaving;                                                           // set while the console is taking over: the interface steps back
 
 // A question that would destroy something starts on the safe answer: every one that needs A held, and those whose "yes" begins like this
@@ -101,6 +103,8 @@ static bool take(Job& j)                                                        
     for (int i = 0; i < waiting; i++) { const Job& q = queue[i]; const int k = q.op == 1 ? 3 : q.tab != front ? 0 : q.depth == depth[q.tab] ? 2 : 1; if (k > rank) { rank = k; best = i; } }
     if (best >= 0) { j = queue[best]; waiting--; memmove(queue + best, queue + best + 1, (waiting - best) * sizeof(Job)); } LeaveCriticalSection(&door); return best >= 0;
 }
+static void ring() { SetEvent(bell); }                                                   // any thread: something is ready that "swift" should look at now
+static bool (*swift)();                                                                   // called each time the worker wakes; true = again in a moment
 static void refresh(int tab) { for (int d = 0; d <= depth[tab]; d++) post(0, tab, d, 0, 0); }
 static bool same(const Row& r, DWORD id, ULONGLONG data) { return !(r.flags & HEADER) && r.id == id && r.data == data; }
 // Where a row went: same id and data, best with the same name, nearest to where it was. -1 = gone
@@ -109,10 +113,11 @@ static int findRow(const Page& p, DWORD id, ULONGLONG data, const char* name, in
     int best = -1, score = 0; for (int i = 0; i < p.count; i++) if (same(p.rows[i], id, data)) { const bool n = !strcmp(p.rows[i].name, name); if (strict && !n) continue; const int s = (n ? 10000 : 5000) - abs(i - near_); if (s > score) { score = s; best = i; } } return best;
 }
 
+static const Tab* owner(const Page& p) { return tabs[p.player ? 2 : p.tab]; }             // the player belongs to the Media tab wherever it is open
 static void fillPage(Page& to, const Page& like)
 {
-    Row* r = to.rows; const Page k = like; ZeroMemory(&to, sizeof to); to.rows = r; to.tab = k.tab; to.depth = k.depth; to.kind = k.kind; to.data = k.data; memcpy(to.arg, k.arg, sizeof to.arg); strcpy_s(to.title, k.title); strcpy_s(to.opened, k.opened);
-    to.state = READY; if (tabs[k.tab] && tabs[k.tab]->fill) tabs[k.tab]->fill(to); else { to.state = FAILED; strcpy_s(to.note, "Not available"); }
+    Row* r = to.rows; const Page k = like; ZeroMemory(&to, sizeof to); to.rows = r; to.tab = k.tab; to.depth = k.depth; to.kind = k.kind; to.data = k.data; memcpy(to.arg, k.arg, sizeof to.arg); strcpy_s(to.title, k.title); strcpy_s(to.opened, k.opened); to.player = k.player;
+    to.state = READY; const Tab* o = owner(k); if (o && o->fill) o->fill(to); else { to.state = FAILED; strcpy_s(to.note, "Not available"); }
     for (int i = 0; i < to.count; i++) if (to.rows[i].image >= 0) to.pictures = true;
 }
 static void handOver(const Job& j, int op, Page* p) { done = j; done.op = op; finished = p; __lwsync(); hasDone = 1; while (hasDone) Sleep(1); __lwsync(); }
@@ -128,7 +133,7 @@ static void work_(const Job& j)
     if (j.op == 1)
     {
         const int i = j.row < 0 ? -1 : findRow(*mine, j.id, j.data, j.name, j.row, true); if (j.row >= 0 && i < 0) return;   // never carry out a button on another row than the one the user saw
-        r = tabs[j.tab]->act ? tabs[j.tab]->act(*mine, i, j.button) : STAY; if (r == REFRESH || r == BACK) for (int d = 0; d < j.depth; d++) stale[j.tab][d] = 1;
+        const Tab* o = owner(*mine); r = o->act ? o->act(*mine, i, j.button) : STAY; if (r == REFRESH || r == BACK) for (int d = 0; d < j.depth; d++) stale[j.tab][d] = 1;
     }
     if (r == AWAY) leaving = 1; if (r == BACK) handOver(j, 2, NULL); if (r == OPEN) handOver(j, 3, NULL); if (r == REFRESH) { fillPage(*spare, *mine); handOver(j, 0, spare); }
 }
@@ -145,10 +150,11 @@ static void run()
     for (;;)
     {
         { static LONG away; if (away != sys::resting) { away = sys::resting; XSetThreadProcessor(GetCurrentThread(), away ? 3 : 2); } }   // during a film away from the hardware thread that decodes its picture
-        static bool more; WaitForSingleObject(bell, more ? 2 : 1000); const DWORD now = GetTickCount(); static DWORD last, seen[WORLDS];
-        if (now - last > 1000) { last = now; for (int t = 0; t < WORLDS; t++) if (tabs[t] && tabs[t]->stamp && (!sys::resting || t == 2)) { const DWORD v = tabs[t]->stamp(); if (v != seen[t]) { seen[t] = v; refresh(t); } } }
+        static bool more, soon; WaitForSingleObject(bell, more ? 2 : soon ? 20 : often && !sys::resting ? 200 : 1000); const DWORD now = GetTickCount(); { static DWORD t; if (often && now - t >= 190) { t = now; often(); } } static DWORD last, seen[WORLDS];
+        if (now - last > 1000) { last = now; for (int t = 0; t < WORLDS; t++) if (tabs[t] && tabs[t]->stamp && (!sys::resting || t == 2)) { const DWORD v = tabs[t]->stamp(); if (v != seen[t]) { seen[t] = v; refresh(t); if (t == 2) for (int k = 0; k < WORLDS; k++) if (k != 2 && page(k)->player) post(0, k, depth[k], 0, 0); } } }
         for (Job j; take(j);) { busy = 1; work_(j); if (work.on) progressEnd(); if (j.op == 1) acting = 0; busy = 0; }
         more = false; for (int t = 0; t < WORLDS && !leaving && !waiting && !sys::resting; t++) if (tabs[t] && tabs[t]->idle) more = tabs[t]->idle() || more;
+        soon = swift && !sys::resting && !leaving && swift();
     }
 }
 static DWORD WINAPI worker(void*) { run(); return 0; }
@@ -177,7 +183,7 @@ static const Row* current(int tab) { const Page& p = *page(tab); return p.count 
 static const char* label(int tab, WORD button)
 {
     const Page& p = *page(tab); const Row* r = current(tab); if (p.state == LOADING || (r && r->flags & (DIM | HEADER))) return NULL;
-    if (button == XINPUT_GAMEPAD_X) return p.x[0] ? p.x : NULL; if (button == XINPUT_GAMEPAD_Y) return p.y[0] ? p.y : NULL;
+    if (button == XINPUT_GAMEPAD_X) return p.x[0] ? p.x : NULL; if (button == XINPUT_GAMEPAD_Y) return p.y[0] ? p.y : NULL; if (button == XINPUT_GAMEPAD_DPAD_LEFT) return p.player && p.count ? "Previous" : NULL; if (button == XINPUT_GAMEPAD_DPAD_RIGHT) return p.player && p.count ? "Next" : NULL; if (button == XINPUT_GAMEPAD_BACK) return p.player && p.count ? "Stop" : NULL;
     return r && r->flags & PAGE ? "Open" : p.a[0] ? p.a : r && r->flags & TOGGLE ? "Change" : r && r->flags & HOLD ? "Confirm" : NULL;
 }
 static void openRow(int tab, int i)
@@ -186,8 +192,13 @@ static void openRow(int tab, int i)
     if (d + 1 >= MAX_DEPTH) return; Page& c = *stack[tab][d + 1]; const bool again = c.tab == tab && c.kind == r->id && c.data == r->data && !strcmp(c.opened, r->name) && serials[tab][d + 1];   // the same page as last time: the selection is where it was
     if (!again) { chosen[tab][d + 1] = 0; if (d + 2 < MAX_DEPTH) stack[tab][d + 2]->opened[0] = 0; }
     EnterCriticalSection(&door); serials[tab][d + 1]++; stale[tab][d + 1] = 0;
-    c.tab = tab; c.depth = d + 1; c.kind = r->id; c.data = r->data; c.arg[0] = 0; strcpy_s(c.title, r->name); strcpy_s(c.opened, r->name); c.count = 0; c.pictures = false; c.state = LOADING; c.tip[0] = c.note[0] = c.a[0] = c.x[0] = c.y[0] = 0; depth[tab]++;
+    c.tab = tab; c.depth = d + 1; c.kind = r->id; c.data = r->data; c.arg[0] = 0; strcpy_s(c.title, r->name); strcpy_s(c.opened, r->name); c.count = 0; c.pictures = false; c.player = r->id == PLAYER; c.state = LOADING; c.tip[0] = c.note[0] = c.a[0] = c.x[0] = c.y[0] = 0; depth[tab]++;
     LeaveCriticalSection(&door); post(2, tab, d + 1, i, 0, r);
+}
+static bool openPlayer(int tab)                                                          // from any page of any tab; B leads back to it
+{
+    const int d = depth[tab] + 1; if (d >= MAX_DEPTH || page(tab)->player) return false; Page& c = *stack[tab][d]; if (d + 1 < MAX_DEPTH) stack[tab][d + 1]->opened[0] = 0; chosen[tab][d] = 0; EnterCriticalSection(&door); serials[tab][d]++; stale[tab][d] = 0; c.tab = tab; c.depth = d; c.kind = PLAYER; c.data = 0; c.arg[0] = 0; strcpy_s(c.title, "Now playing"); strcpy_s(c.opened, "Now playing");
+    c.count = 0; c.pictures = false; c.player = true; c.state = LOADING; c.tip[0] = c.note[0] = c.a[0] = c.x[0] = c.y[0] = 0; depth[tab]++; LeaveCriticalSection(&door); post(0, tab, d, 0, 0); return true;
 }
 static bool press(int tab, WORD button)                                                  // A, X or Y on the chosen row of the visible page. False: nothing happens
 {

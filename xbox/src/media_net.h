@@ -12,9 +12,10 @@ C_ASSERT(sizeof(UpnpDevice) == 404); C_ASSERT(sizeof(UpnpDescription) == 1188); 
 enum { TITLE = 1, MAX_SERVERS = 12, PAGE_ITEMS = 200, LIMIT = 4 << 20 };
 struct Server { char name[65], url[256]; IN_ADDR ip; WORD port; }; static Server server[MAX_SERVERS]; static int serverCount; static bool searched; static DWORD searchedAt;
 
+static CRITICAL_SECTION startDoor;                                                       // made in tab_media.h's load(): plugins ask from their own threads
 static bool ready()                                                                      // starts the network once; false = no address
 {
-    static bool on; if (!on) { XNetStartupParams p; ZeroMemory(&p, sizeof p); p.cfgSizeOfStruct = sizeof p; p.cfgFlags = XNET_STARTUP_BYPASS_SECURITY; int e = XNetStartup(&p); WSADATA w; const int e2 = WSAStartup(MAKEWORD(2, 2), &w); sys::logf("media: network start %d, %d\n", e, e2); on = !e2; }   // plain connections on the home network, as every server on it expects
+    static bool on; EnterCriticalSection(&startDoor); if (!on) { XNetStartupParams p; ZeroMemory(&p, sizeof p); p.cfgSizeOfStruct = sizeof p; p.cfgFlags = XNET_STARTUP_BYPASS_SECURITY; int e = XNetStartup(&p); WSADATA w; const int e2 = WSAStartup(MAKEWORD(2, 2), &w); sys::logf("media: network start %d, %d\n", e, e2); on = !e2; } LeaveCriticalSection(&startDoor);   // plain connections on the home network, as every server on it expects
     if (!on) return false; XNADDR a; for (int i = 0; i < 60; i++) { ZeroMemory(&a, sizeof a); const DWORD s = XNetGetTitleXnAddr(&a); if (s != XNET_GET_XNADDR_PENDING) return a.ina.s_addr != 0 && !(s & XNET_GET_XNADDR_NONE); Sleep(50); } return false;
 }
 static bool waitFor(SOCKET s, bool write, DWORD ms) { fd_set f, e; FD_ZERO(&f); FD_SET(s, &f); FD_ZERO(&e); FD_SET(s, &e); timeval t = { ms / 1000, (ms % 1000) * 1000 }; return select(0, write ? NULL : &f, write ? &f : NULL, &e, &t) > 0 && FD_ISSET(s, &f); }

@@ -1,11 +1,11 @@
 // The floating interface, drawn over the finished picture: five blade edges, the open one holds the page that shell.h has for it.
-// One vertex stream, one draw call, three textures (two of letters.h, and pictures). Everything important is inside the 90% title-safe area (64..1216, 36..684).
+// One vertex stream, one draw call, four textures (two of letters.h, little pictures, and the picture of the song). Everything important is inside the 90% title-safe area (64..1216, 36..684).
 #pragma once
 #include "hud_vs.h"
 #include "hud_ps.h"
 namespace hud
 {
-enum { ROWS = 6, COUNTED = 12, PLACES = 64, MAX_VERTS = 9000 };
+enum { ROWS = 6, COUNTED = 12, PLACES = 64, MAX_VERTS = 9000, COVER = media_cover::COVER_SIDE };
 using letters::MEDIUM; using letters::SEMI; using letters::RING; using letters::SOLID; using letters::Glyph; using letters::glyph; using letters::atlas; using letters::atlasW; using letters::atlasH; using letters::atlasSpread; using letters::width; using letters::fitting;
 using shell::Page; using shell::Row;
 static const char* const kTabs[WORLDS] = { "Games", "Homebrew", "Media", "Profile", "System" };
@@ -14,7 +14,7 @@ static const DWORD kPlate = 0x050806, kText = 0xCDD3CA, kBright = 0xECEFE8, kInk
 
 struct Vert { float x, y, u, v; DWORD col; float gain, bias; };
 struct P2 { float x, y; };
-static D3DTexture* sheet; static D3DVertexShader* vs; static D3DPixelShader* ps; static D3DVertexDeclaration* decl; static Stream<Vert> stream;
+static D3DTexture *sheet, *covers; static D3DVertexShader* vs; static D3DPixelShader* ps; static D3DVertexDeclaration* decl; static Stream<Vert> stream;
 static Vert* out; static UINT used, drawn; static float ox, oy, dim, edgeL = -1e6f, edgeR = 1e6f;                     // where vertices go, offset and opacity applied to everything, and the soft edges of text that scrolls
 
 // what sound.h listens to; valid for the frame after update()
@@ -40,6 +40,7 @@ static void load()
     CHECK(dev->CreateVertexDeclaration(e, &decl)); CHECK(dev->CreateVertexShader(g_hud_vs, &vs)); CHECK(dev->CreatePixelShader(g_hud_ps, &ps));
     stream.create(MAX_VERTS); s.tab = s.titleTab = -1; for (int i = 0; i < PLACES; i++) place_[i].code = -1;
     CHECK(dev->CreateTexture(512, 512, 1, 0, D3DFMT_LIN_A8R8G8B8, 0, &sheet, NULL));       // 8 x 8 places, colours as they are in the file: the target holds display values too
+    CHECK(dev->CreateTexture(2 * COVER, COVER + media_cover::TINY, 1, 0, D3DFMT_LIN_A8R8G8B8, 0, &covers, NULL));   // two pictures side by side, the one on screen and the next; below each the same one small
 }
 
 // ---- drawing
@@ -237,6 +238,126 @@ static void list(int t, const Page& p, float a0, float shift, float alone, float
     }
 }
 
+// ---- music: a small player at the top of every page, and the page "Now playing". One picture belongs to both and travels between them.
+static struct
+{
+    media_music::Face f, was; LONG serial; float on, grow, swap, wide, still, bump[2], loud, turn, focusX; int side, focus, page;   // was: the song before, its name fades out first. on: there is music; grow: 0 small player, 1 the page
+    struct { bool has; float k; } half[2]; int live, row; float mix;                     // what the two places of the texture hold; k = share of the place that is picture. row: how far the next one is copied
+} mu;
+static const float kCoverX = 212, kCoverY = 176, kCover = 300, kWire = 500, kEnd = 1064, kMiniY = 36, kMini = 56;
+
+static void bringCover(float dt)                                                         // a few rows a frame into the hidden place, then the two trade places
+{
+    mu.mix = min(1.0f, mu.mix + dt / .3f); if (media_cover::state != 1 || mu.mix < 1) return; __lwsync(); const media_image::Picture& p = media_cover::result; const int to = 1 - mu.live;
+    if (p.px)
+    {
+        D3DLOCKED_RECT r; if (FAILED(covers->LockRect(0, &r, NULL, D3DLOCK_NOOVERWRITE))) return; __declspec(align(128)) static DWORD line[COVER]; const int end = min(mu.row + 56, (int)COVER);
+        for (int y = mu.row; y < end; y++) { memcpy(line, p.px + min(y, p.h - 1) * p.w, p.w * 4); for (int x = p.w; x < COVER; x++) line[x] = line[p.w - 1]; XMemCpyStreaming_WriteCombined((BYTE*)r.pBits + y * r.Pitch + to * COVER * 4, line, sizeof line); }
+        if (end == COVER) for (int y = 0; y < media_cover::TINY; y++) XMemCpyStreaming_WriteCombined((BYTE*)r.pBits + (COVER + y) * r.Pitch + to * COVER * 4, media_cover::tiny + y * media_cover::TINY, media_cover::TINY * 4);
+        covers->UnlockRect(0); mu.row = end; if (end < COVER) return;
+    }
+    mu.half[to].has = p.px != NULL; mu.half[to].k = p.px ? (float)p.w / COVER : 1; mu.row = 0; mu.live = to; mu.mix = 0; __lwsync(); media_cover::state = 2;
+}
+static void note(float x, float y, float z, DWORD c)                                     // stands in for a missing picture
+{
+    P2 h[10]; DWORD k[10]; for (int i = 0; i < 10; i++) { const float w = i * .6283185f, u = cosf(w) * .15f, v = sinf(w) * .105f; const P2 q = { x + z * (-.09f + u * .94f + v * .34f), y + z * (.25f - u * .34f + v * .94f) }; h[i] = q; k[i] = c; } shape(h, k, 10, 0);
+    const P2 l[4] = { { x + z * .045f, y + z * .23f }, { x + z * .045f, y - z * .34f }, { x + z * .20f, y - z * .20f }, { x + z * .19f, y - z * .03f } }; line(l, 4, max(1.5f, z * .035f), c);
+}
+static void coverAt(int which, float x, float y, float z, float cut, float a)            // the picture of one place, or its stand-in; the lower left corner is cut as on the plates
+{
+    if (a * dim < .004f) return;
+    if (!mu.half[which].has)
+    {
+        const P2 q[5] = { { x, y }, { x + z, y }, { x + z, y + z }, { x + cut, y + z }, { x, y + z - cut } }; const DWORD top = shade(mix(kPlate, kHue[s.tab], .50f), a), low = shade(mix(kPlate, kHue[s.tab], .16f), a), c[5] = { top, top, low, low, low }; shape(q, c, 5, 0); note(x + z * .5f, y + z * .5f, z * .8f, shade(kPale[s.tab], .75f * a)); return;
+    }
+    if (used + 8 > MAX_VERTS) return; used += 8; const bool small_ = z * outH / H < 130; const float side = small_ ? (float)media_cover::TINY : COVER * mu.half[which].k, u0 = 2 + (which * COVER + .5f) / (2 * COVER), v0 = ((small_ ? COVER : 0) + .5f) / (COVER + media_cover::TINY), du = (side - 1) / (2 * COVER) / z, dv = (side - 1) / (COVER + media_cover::TINY) / z; const DWORD c = shade(0xffffff, a); const float m = z - cut;
+    #define AT(px, py) put(x + (px), y + (py), u0 + (px) * du, v0 + (py) * dv, c, 0, 2)
+    AT(0, 0); AT(z, 0); AT(z, m); AT(0, m); AT(0, m); AT(z, m); AT(z, z); AT(cut, z);
+    #undef AT
+}
+static void cover(float x, float y, float z, float cut, float a, float frame)
+{
+    if (mu.mix < 1) coverAt(1 - mu.live, x, y, z, cut, a); coverAt(mu.live, x, y, z, cut, a * (mu.mix < 1 ? ease(mu.mix) : 1));
+    const P2 q[6] = { { x, y }, { x + z, y }, { x + z, y + z }, { x + cut, y + z }, { x, y + z - cut }, { x, y } }; line(q, 6, 1.5f, shade(mix(kHue[s.tab], 0xffffff, .35f), frame * a));
+}
+enum Mark { GO, HALT, AHEAD, BEHIND, MIXED, ROUND, END };
+enum { SHUFFLE_, STOP_, BEFORE_, PLAY_, AFTER_, REPEAT_, BUTTONS };                       // the places of the player's row, from the left
+static void mark(Mark m, float x, float y, float z, DWORD c)                             // the signs of a player, drawn, z = height
+{
+    const DWORD c4[4] = { c, c, c, c }; const float h = z * .5f, w = max(1.8f, z * .11f);
+    if (m == GO) { const P2 q[3] = { { x - h * .75f, y - h }, { x + h, y }, { x - h * .75f, y + h } }; shape(q, c4, 3, 0); }
+    else if (m == END) { const P2 q[4] = { { x - h, y - h }, { x + h, y - h }, { x + h, y + h }, { x - h, y + h } }; shape(q, c4, 4, 0); }
+    else if (m == HALT) for (int i = 0; i < 2; i++) { const float l = x + (i ? h * .22f : -h * .78f); const P2 q[4] = { { l, y - h }, { l + h * .56f, y - h }, { l + h * .56f, y + h }, { l, y + h } }; shape(q, c4, 4, 0); }
+    else if (m == AHEAD || m == BEHIND)
+    {
+        const float d = m == AHEAD ? 1.0f : -1.0f; const P2 t[3] = { { x - d * h * .9f, y - h }, { x + d * h * .55f, y }, { x - d * h * .9f, y + h } }, r[3] = { t[2], t[1], t[0] }; shape(d > 0 ? t : r, c4, 3, 0);
+        const float l = d > 0 ? x + h * .62f : x - h * .92f; const P2 b[4] = { { l, y - h }, { l + h * .3f, y - h }, { l + h * .3f, y + h }, { l, y + h } }; shape(b, c4, 4, 0);
+    }
+    else if (m == MIXED) for (int i = 0; i < 2; i++) { const float v = (i ? -1 : 1) * h * .55f; const P2 l[4] = { { x - h * 1.1f, y - v }, { x - h * .5f, y - v }, { x + h * .35f, y + v }, { x + h * .95f, y + v } }, e[3] = { { x + h * .7f, y + v - h * .42f }, { x + h * 1.12f, y + v }, { x + h * .7f, y + v + h * .42f } }; line(l, 4, w, c); line(e, 3, w, c); }
+    else for (int i = 0; i < 2; i++) { const float d = i ? -1.0f : 1.0f; const P2 l[3] = { { x - d * h * 1.05f, y + d * h * .15f }, { x - d * h * 1.05f, y - d * h * .6f }, { x + d * h * .7f, y - d * h * .6f } }, e[3] = { { x + d * h * .45f, y - d * h * 1.0f }, { x + d * h * .85f, y - d * h * .6f }, { x + d * h * .45f, y - d * h * .2f } }; line(l, 3, w, c); line(e, 3, w, c); }
+}
+static void bar_(float x0, float x1, float y, float h, DWORD c, DWORD c1) { if (x1 <= x0) return; const P2 q[4] = { { x0, y - h * .5f }, { x1, y - h * .5f }, { x1, y + h * .5f }, { x0, y + h * .5f } }; flat(q[0], q[1], q[2], q[3], c, c1, c1, c); }
+static void dial(float x, float y, float part, float a)                                  // the volume: three quarters of a circle, the number inside, and which way it still goes
+{
+    if (a < .004f) return; enum { N = 36 }; const float r = 24 + 2 * mu.turn, from = 2.35619f, all = 4.71239f; const DWORD hue = mix(kHue[s.tab], 0xffffff, .15f + .35f * mu.turn); P2 q[N + 1]; int n = 0;
+    for (int i = 0; i <= N; i++) { const float w = from + all * i / N; const P2 k = { x + cosf(w) * r, y + sinf(w) * r }; q[i] = k; } line(q, N + 1, 2, shade(kText, .34f * a));
+    for (int i = 0; i <= N; i++) { const float w = from + all * min(part, (float)i / N); const P2 k = { x + cosf(w) * r, y + sinf(w) * r }; q[n++] = k; if ((float)i / N >= part) break; } if (n > 1 && part > .002f) line(q, n, 4, shade(hue, a));
+    const float w = from + all * part; const P2 h[2] = { { x + cosf(w) * (r - 6), y + sinf(w) * (r - 6) }, { x + cosf(w) * (r + 4), y + sinf(w) * (r + 4) } }; line(h, 2, 3.5f, shade(kBright, a));
+    char c[8]; sprintf_s(c, "%d", media_music::percent()); text(SEMI, 18, x - width(SEMI, 18, c) * .5f, y + 6.5f, c, mix(kText, kBright, mu.turn), a, 0);
+    chevron(x + 42, y - 8, 1, a * (settings::now.loud < 20 ? .85f : .25f)); chevron(x + 42, y + 8, -1, a * (settings::now.loud > 0 ? .85f : .25f));
+}
+static float miniRoom(const media_music::Face& f)                                        // for the words of the small player
+{
+    const float w = width(MEDIUM, 18, f.artist) + width(MEDIUM, 18, f.album) + (f.artist[0] && f.album[0] ? 22 : 0); return max(120.0f, min(330.0f, max(width(SEMI, 22, f.title), w)));
+}
+static float miniWide() { return kMini + 14 + miniRoom(mu.f) + 18 + 62 * (1 - s.quiet); }
+
+static void music(int t, float seen, float ask, const Page& p)
+{
+    if (mu.on < .004f) return; const media_music::Face &f = mu.f, &w = mu.swap < .5f ? mu.was : mu.f; const float words = fabsf(2 * mu.swap - 1), g = ease(mu.grow), on = ease(mu.on) * (1 - .6f * ask); const DWORD now = media_music::place(f); const float part = f.length && f.known ? sat((float)now / f.length) : 0;
+    const float W1 = mu.wide, x0 = 640 - W1 * .5f, mini = on * sat(1 - mu.grow * 3), full = on * sat(mu.grow * 2 - 1), press_ = full * seen;
+    if (mini > .004f)
+    {
+        const float b = kMiniY + kMini, x1 = x0 + W1; const DWORD c = shade(kPlate, .76f * mini * lerp(.8f, 1, seen)), cs[6] = { c, c, c, c, c, c }; const P2 q[6] = { { x0, kMiniY }, { x1 - 9, kMiniY }, { x1, kMiniY + 9 }, { x1, b }, { x0 + 9, b }, { x0, b - 9 } }; shape(q, cs, 6, 0);
+        const float x = x0 + kMini + 14, room = W1 - kMini - 14 - 18 - 62 * (1 - s.quiet), a = mini * words * lerp(.85f, 1, seen); say(SEMI, 22, x, kMiniY + 24, w.title, kBright, a, .40f, room);
+        float aw = width(MEDIUM, 18, w.artist); const float bw = width(MEDIUM, 18, w.album); if (aw + bw + 22 > room && bw > 0) aw = min(aw, max(room * .58f, room - bw - 22)); aw = min(aw, room); say(MEDIUM, 18, x, kMiniY + 45, w.artist, kText, a, .40f, aw + .5f);
+        if (w.album[0] && room - aw > 60) { const float l = w.artist[0] ? x + aw + 8 : x - 14; if (w.artist[0]) { const P2 k[2] = { { l + 5, kMiniY + 33 }, { l, kMiniY + 46 } }; line(k, 2, 1.8f, shade(kHue[t], a)); } say(MEDIUM, 18, l + 14, kMiniY + 45, w.album, kText, .78f * a, .40f, x + room - l - 14 + .5f); }
+        if (seen > .01f) { const float l = x1 - 62, a2 = mini * seen; const P2 k[8] = { { l + 3, kMiniY + 17 }, { l + 47, kMiniY + 17 }, { l + 50, kMiniY + 20 }, { l + 50, kMiniY + 36 }, { l + 47, kMiniY + 39 }, { l + 3, kMiniY + 39 }, { l, kMiniY + 36 }, { l, kMiniY + 20 } }; P2 o[9]; memcpy(o, k, sizeof k); o[8] = k[0]; line(o, 9, 1.3f, shade(kText, .55f * a2)); text(SEMI, 14, l + 25 - width(SEMI, 14, "START") * .5f, kMiniY + 33, "START", kText, a2, 0); }
+        const float l0 = x0 + kMini, l1 = x1; bar_(l0, l1, b - 1.5f, 3, shade(kText, .22f * mini), shade(kText, .22f * mini)); if (part > 0) bar_(l0, lerp(l0, l1, part), b - 1.5f, 3, shade(kHue[t], mini), shade(kHue[t], mini));
+    }
+    const float cx = lerp(x0, kCoverX, g), cy = lerp(kMiniY, kCoverY, g), cz = lerp(kMini, kCover, g), cut = lerp(9, 22, g);
+    if (full > .004f)
+    {
+        // the words, on a plate that leaves the picture and fades into the scene
+        const float down = f.next[0] ? 0.0f : 14.0f; plate(kCoverX + kCover, 320, 572, 156, 0, .40f, kPlate, .74f * full); const float x = 536, room = 510, a = full * words, size = max(30.0f, min(42.0f, 41.5f * room / max(1.0f, width(SEMI, 42, w.title))));
+        say(SEMI, size, x, 368 + down, w.title, kBright, a, .55f, room, mu.still); say(MEDIUM, 26, x, 401 + down, w.artist[0] ? w.artist : "Unknown artist", mix(kPale[t], 0xffffff, .25f), a, .55f, room); say(MEDIUM, 20, x, 428 + down, w.album, kText, .9f * a, .55f, room);
+        if (w.next[0]) { const P2 q[2] = { { x, 441 }, { x + 24, 441 } }; line(q, 2, 1.5f, shade(kHue[t], a)); text(SEMI, 18, x, 464, "Next", mix(kHue[t], 0xffffff, .35f), a, .55f); say(MEDIUM, 18, x + 46, 464, w.next, kText, .9f * a, .55f, room - 46); }
+        // the wire: it leaves the rail, passes under the picture and is as long as the song
+        plate(204, 482, 890, 92, 0, .82f, kPlate, .74f * full); const P2 v[4] = { { 195, kWire - 12 }, { 195, kWire - 8 }, { 203, kWire }, { kCoverX, kWire } }; line(v, 4, 2, shade(kHue[t], full * seen));
+        const float end = lerp(kCoverX, kEnd, sat(mu.grow * 2 - 1)); bar_(kCoverX, end, kWire, 2, shade(kText, .34f * full), shade(kText, .34f * full)); const float head = min(lerp(kCoverX, kEnd, part), end); if (f.known && f.length) { bar_(kCoverX, head, kWire, 6, shade(kHue[t], full), shade(mix(kHue[t], 0xffffff, .3f), full)); bar_(head - 2.5f, head + 2.5f, kWire, 20, shade(kBright, full), shade(kBright, full)); }
+        char c[24]; if (f.known) media_files::timeText(c, sizeof c, now / 1000); else strcpy_s(c, "-:--"); text(SEMI, 26, 216, 537, c, f.known ? kBright : kText, full, .40f);   // -:--: it already played when Jupiter started, and the console does not tell where it is
+        if (f.length) { media_files::timeText(c, sizeof c, f.length / 1000); text(MEDIUM, 22, kEnd - width(MEDIUM, 22, c), 535, c, kText, full, .40f); }
+        const float m = 638, y = 541, fx = m + (mu.focusX - PLAY_) * 78;                         // the button in use lies on a bright plate, as the chosen row of a list does
+        plate(fx - 31, y - 23, 62, 46, 9, 1.0f, mix(kPale[t], 0xffffff, s.flash), .96f * press_); float lit[BUTTONS]; for (int i = 0; i < BUTTONS; i++) lit[i] = sat(1.4f - fabsf(mu.focusX - i) * 2);
+        #define ON_PLATE(i, rgb, a) shade(mix(rgb, kInk, lit[i]), lerp(a, 1, lit[i]) * press_)
+        const DWORD onHue = mix(kHue[t], 0xffffff, .25f);
+        for (int i = 0; i < 2; i++) { const bool is = i ? f.repeat : f.shuffle; const int at = i ? REPEAT_ : SHUFFLE_; const float k = m + (at - PLAY_) * 78; const DWORD c1 = shade(mix(is ? onHue : kText, kInk, lit[at]), (is ? 1.0f : lerp(.42f, .55f, lit[at])) * press_); mark(i ? ROUND : MIXED, k, y - (is ? 2 : 0), i ? 19.0f : 17.0f, c1); if (is) bar_(k - 10, k + 10, y + 16, 3, c1, c1); }
+        for (int i = 0; i < 2; i++) mark(i ? AHEAD : BEHIND, m + (i ? 78 : -78) + (i ? 5 : -5) * mu.bump[i], y, 20, ON_PLATE(i ? AFTER_ : BEFORE_, mix(kText, 0xffffff, mu.bump[i]), 1.0f)); mark(f.playing ? HALT : GO, m + (f.playing ? 0 : 2), y, 30, ON_PLATE(PLAY_, kBright, 1.0f)); mark(END, m + (STOP_ - PLAY_) * 78, y, 17, ON_PLATE(STOP_, kText, 1.0f));
+        #undef ON_PLATE
+        dial(925, y, mu.loud, press_);
+    }
+    cover(cx, cy, cz, cut, on, lerp(.25f, .7f, g)); if (!f.playing && mini > .004f) { const P2 q[5] = { { cx, cy }, { cx + cz, cy }, { cx + cz, cy + cz }, { cx + cut, cy + cz }, { cx, cy + cz - cut } }; const DWORD k = shade(kPlate, .55f * mini), ks[5] = { k, k, k, k, k }; shape(q, ks, 5, 0); mark(HALT, cx + cz * .5f, cy + cz * .5f, 20, shade(kBright, mini)); }
+}
+static void musicStep(const Frame& f, const Page& top, bool leaving, bool asked, bool hidden)   // every frame, before build
+{
+    if (mu.serial != media_music::serial)
+    {
+        static media_music::Face n; EnterCriticalSection(&media_music::faceDoor); mu.serial = media_music::serial; n = media_music::face; LeaveCriticalSection(&media_music::faceDoor);
+        if (!n.loaded) { mu.f.loaded = mu.f.playing = false; } else { const bool other = strcmp(n.title, mu.f.title) || strcmp(n.artist, mu.f.artist) || strcmp(n.album, mu.f.album); if (mu.on <= 0) { mu.was = n; mu.swap = 1; mu.still = 0; } else if (other) { if (mu.swap >= .5f) mu.was = mu.f; mu.swap = 0; mu.still = 0; } mu.f = n; if (mu.on <= 0) mu.wide = miniWide(); }
+    }
+    const float dt = f.dt; mu.on = toward(mu.on, mu.f.loaded && !hidden ? 1.0f : 0.0f, dt / .35f); mu.grow = toward(mu.grow, top.player && !leaving && !asked && mu.f.loaded ? 1.0f : 0.0f, dt / .42f); mu.swap = min(1.0f, mu.swap + dt / .30f); mu.still += dt; mu.turn = toward(mu.turn, 0, dt / .6f); if (!top.player && mu.grow <= 0) { mu.focus = PLAY_; mu.focusX = PLAY_; } mu.focusX = follow(mu.focusX * 78, mu.focus * 78.0f, dt, 26) / 78; mu.loud = follow(mu.loud * 100, settings::now.loud * 5.0f, dt, 18) * .01f; mu.wide = follow(mu.wide, miniWide(), dt, 14); for (int i = 0; i < 2; i++) mu.bump[i] = toward(mu.bump[i], 0, dt / .3f); bringCover(dt);
+}
+
 struct Hint { const char *letter, *word; DWORD rgb; };
 static void hints(const Hint* h, int n, float a)                                         // round buttons with what they do, only the ones that do something
 {
@@ -265,7 +386,7 @@ static void build(const Frame& f)
 #ifdef TEST_HUD_BACK                                                                     // test builds: flat backdrop, to check contrast
     { const P2 q[4] = { { 0, 0 }, { W, 0 }, { W, H }, { 0, H } }; const DWORD c = 0xff000000u | TEST_HUD_BACK; flat(q[0], q[1], q[2], q[3], c, c, c, c); }
 #endif
-    const bool some = p.count || s.ask > 0; const float bar = lerp(p.state == shell::LOADING || !p.count ? kY0 : barTop(), s.optionY - 7, ask);
+    const bool some = p.count || s.ask > 0; const float bar = lerp(p.player && mu.grow > 0 ? kWire - 12 - 27 : p.state == shell::LOADING || !p.count ? kY0 : barTop(), s.optionY - 7, ask);
     for (int k = 0; k < WORLDS; k++)                                                     // parked blades hide in a jump, the open edge stays as the anchor
     {
         const float a = lerp(s.show, 1, s.open[k] * .75f * (1 - s.gone)) * seen * (1 - .5f * alone); const float m = k > f.dir->tab ? -1.0f : 1.0f;
@@ -282,7 +403,7 @@ static void build(const Frame& f)
         const float pos = p.count > COUNTED && s.place[0] ? width(MEDIUM, 18, s.place) : 0; plate(204, 112, 400, 44, 0, .55f, kPlate, .70f * whole * (1 - alone));   // the tab name outlives the list: in a jump it says where you are going
         titles(s.titleTab, s.titleA * seen * (1 - .6f * alone) * (1 - .35f * ask), pos > 0 ? kRoom - 10 - pos : kRoom); if (pos > 0) text(MEDIUM, 18, kList + kRoom + 14 - pos, 142, s.place, kText, .75f * a0 * (1 - alone) * sat((s.intro - .2f) / .25f), .7f);
     }
-    if (a0 > .004f) list(t, p, a0, -rel * 56, alone, f.time);
+    if (a0 > .004f && !(p.player && (p.count || mu.f.loaded))) list(t, p, a0, -rel * 56, alone, f.time); music(t, seen, ask, p);
 
     if (s.ask > .004f)                                                                   // a question takes the list's place: the words, then the two answers as rows
     {
@@ -312,7 +433,7 @@ static void build(const Frame& f)
         else
         {
             a *= sat(1 - 2 * s.ask) * sat(1 - 2 * s.work) * flow; if (p.state != shell::LOADING) a *= sat((s.intro - .2f) / .25f); else a *= sat((s.wait - .35f) / .3f);
-            if ((w = shell::label(t, XINPUT_GAMEPAD_A)) != NULL) { const Hint q = { "A", c && c->flags & shell::HOLD && !(c->flags & shell::PAGE) ? holdWord(w) : w, kA }; h[n++] = q; }
+            if ((w = shell::label(t, XINPUT_GAMEPAD_A)) != NULL) { if (p.player) { static const char* const k[] = { "Shuffle", "Stop", "Previous", "", "Next", "Repeat" }; w = mu.focus == PLAY_ ? mu.f.playing ? "Pause" : "Play" : k[mu.focus]; } const Hint q = { "A", c && c->flags & shell::HOLD && !(c->flags & shell::PAGE) ? holdWord(w) : w, kA }; h[n++] = q; }
             if ((w = shell::label(t, XINPUT_GAMEPAD_X)) != NULL) { const Hint q = { "X", w, kX }; h[n++] = q; } if ((w = shell::label(t, XINPUT_GAMEPAD_Y)) != NULL) { const Hint q = { "Y", w, kY }; h[n++] = q; }
             if (s.deep) { const Hint q = { "B", "Back", kB }; h[n++] = q; }
         }
@@ -329,7 +450,7 @@ static void build(const Frame& f)
         for (int i = 0; i < l.n; i++) text(MEDIUM, 21, 228, y + 25 + i * 26, l.s[i], kBright, a, .40f);
     }
     // left alone, or while the console starts something, only the name remains
-    const float q = max(s.quiet * s.show * (1 - s.work), s.gone); if (q > .01f) { const char* name = s.gone > 0 ? s.going : p.count && !(p.rows[shell::chosen[t][s.deep]].flags & shell::HEADER) ? p.rows[shell::chosen[t][s.deep]].name : s.deep ? p.title : kTabs[t]; plate(204, 560, 400, 52, 0, .55f, kPlate, .42f * q); say(SEMI, 28, 228, 594, name, kBright, .6f * q, .7f, 360); }
+    const float q = max(s.quiet * s.show * (1 - s.work), s.gone); if (q > .01f && (!p.player || !p.count || s.gone > 0)) { const char* name = s.gone > 0 ? s.going : p.count && !(p.rows[shell::chosen[t][s.deep]].flags & shell::HEADER) ? p.rows[shell::chosen[t][s.deep]].name : s.deep ? p.title : kTabs[t]; plate(204, 560, 400, 52, 0, .55f, kPlate, .42f * q); say(SEMI, 28, 228, 594, name, kBright, .6f * q, .7f, 360); }
 }
 
 // ---- behaviour
@@ -375,7 +496,7 @@ static void update(const Frame& f)
 
     // in and out of pages: one number runs from page to page, and everything that moves goes by it
     { const float to = (float)shell::depth[t], gap = fabsf(to - s.level[t]); s.level[t] = toward(s.level[t], to, dt * (gap > 1 ? 9 : gap > .5f ? 6.5f : 2 + 9 * gap)); const int d = (int)(s.level[t] + .5f); if (d != s.deep) { s.deep = d; s.snap = true; s.intro = .06f; } }
-    const Page& p = *shell::stack[t][s.deep]; const bool settled = s.deep == shell::depth[t];
+    const Page& p = *shell::stack[t][s.deep]; const bool settled = s.deep == shell::depth[t]; musicStep(f, *shell::page(now), leaving, shell::asking(), s.gone > 0 || s.away);
     if (p.state == shell::LOADING) { s.wait += dt; s.intro = 0; s.snap = true; } else { s.wait = 0; if (!leaving) s.intro += dt; }
 
     // questions, work and short lines from the worker. A question is copied, so that it can fade out while the next one is written
@@ -422,16 +543,21 @@ static void update(const Frame& f)
             const int by = turn ? page * ROWS : down * (step == 2 && s.heldFor > 4 && p.count > 100 ? 2 : 1), to = stepFrom(p, sel, by, !turn && step == 1);
             if (to != sel) { if (turn) s.top[t][s.deep] = (short)(s.top[t][s.deep] + to - sel); sel = to; s.hold = 0; s.holding = false; s.still = 0; if (s.clicked > .06f) { heard.move = true; s.clicked = 0; } }
         }
+        if (ready && p.player && p.count && step && settings::now.loud != max(0, min(20, settings::now.loud - down))) { settings::now.loud -= down; mu.turn = 1; heard.move = true; }   // the player: up and down turn the volume
         const Row* c = settled ? shell::current(t) : NULL; const bool hold = c && c->flags & shell::HOLD && !(c->flags & shell::PAGE); bool go = false;
         if (ready && hit & XINPUT_GAMEPAD_A) { if (hold && shell::label(t, XINPUT_GAMEPAD_A) && !shell::acting) s.holding = true; else if (!hold) go = true; }
         if (!(f.held & XINPUT_GAMEPAD_A) || !hold || !ready) s.holding = false;
         if (s.holding) { if ((s.hold += dt / .8f) >= 1) { s.hold = 1; s.holding = false; go = true; } } else if (!shell::acting && !s.away) s.hold = toward(s.hold, 0, dt / .15f);
-        const WORD b = go ? XINPUT_GAMEPAD_A : ready && hit & XINPUT_GAMEPAD_X ? XINPUT_GAMEPAD_X : ready && hit & XINPUT_GAMEPAD_Y ? XINPUT_GAMEPAD_Y : 0;
-        if (b) { if (shell::press(t, b)) { heard.select = true; s.flash = b == XINPUT_GAMEPAD_A ? 1.0f : 0; s.actFor = 0; } else s.nudge = 4; }
+        const int side = f.held & XINPUT_GAMEPAD_DPAD_RIGHT || f.lx > (mu.side ? 14000 : 20000) && abs(f.lx) > abs(f.ly) ? 1 : f.held & XINPUT_GAMEPAD_DPAD_LEFT || f.lx < (mu.side ? -14000 : -20000) && abs(f.lx) > abs(f.ly) ? -1 : 0;   // the player: left and right choose a button, the triggers are the songs before and after
+        if (side && side != mu.side && p.player && ready) { const int to = max(0, min(BUTTONS - 1, mu.focus + side)); if (to != mu.focus) { mu.focus = to; heard.move = true; } } mu.side = side;
+        const int song = !p.player || !ready ? 0 : page && page != mu.page ? page : go && (mu.focus == BEFORE_ || mu.focus == AFTER_) ? mu.focus - PLAY_ : 0; mu.page = page; if (song) { go = false; if (shell::press(t, song > 0 ? XINPUT_GAMEPAD_DPAD_RIGHT : XINPUT_GAMEPAD_DPAD_LEFT)) { mu.bump[song > 0] = 1; s.flash = 1; heard.select = true; } }
+        if (hit & XINPUT_GAMEPAD_START && open && !asked && settled) { if (p.player) { shell::back(t); heard.back = true; } else if (mu.f.loaded && shell::openPlayer(t)) heard.select = true; }   // from anywhere to the player, and back
+        const WORD b = go ? !p.player ? XINPUT_GAMEPAD_A : mu.focus == SHUFFLE_ ? XINPUT_GAMEPAD_X : mu.focus == REPEAT_ ? XINPUT_GAMEPAD_Y : mu.focus == STOP_ ? XINPUT_GAMEPAD_BACK : XINPUT_GAMEPAD_A : ready && hit & XINPUT_GAMEPAD_X ? XINPUT_GAMEPAD_X : ready && hit & XINPUT_GAMEPAD_Y ? XINPUT_GAMEPAD_Y : 0;
+        if (b) { if (shell::press(t, b)) { heard.select = true; s.flash = go ? 1.0f : 0; s.actFor = 0; } else s.nudge = 4; }
         if (hit & XINPUT_GAMEPAD_B && open && s.ask < .3f) { heard.back = true; if (!shell::back(t)) s.nudge = -7; }   // B with nowhere to go: the bar gives a little
     }
     // a button that takes a moment: the other rows let go and the bar fills until the console is done
-    s.actFor = shell::acting || s.away ? s.actFor + dt : 0; const bool sweeping = !asked && (s.away || (shell::acting && s.actFor > .18f && s.work <= 0 && !working)); s.sweep = toward(s.sweep, sweeping ? 1.0f : 0.0f, dt / (sweeping ? .34f : .22f));
+    s.actFor = shell::acting || s.away ? s.actFor + dt : 0; const bool sweeping = !asked && (s.away || (!p.player && shell::acting && s.actFor > .18f && s.work <= 0 && !working)); s.sweep = toward(s.sweep, sweeping ? 1.0f : 0.0f, dt / (sweeping ? .34f : .22f));
     s.optionY = follow(s.optionY, kY0 + s.askH + 8 + s.option * 50, dt, 36);
 
     const int n = p.count, view = shell::chosen[t][s.deep]; short& top = s.top[t][s.deep];
@@ -454,9 +580,10 @@ static void draw(const Frame&)                                                  
     if (!drawn) return;
     dev->SetRenderState(D3DRS_ZENABLE, FALSE); dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE); dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE); dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE); dev->SetRenderState(D3DRS_HALFPIXELOFFSET, TRUE);
     dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE); dev->SetRenderState(D3DRS_HIGHPRECISIONBLENDENABLE, TRUE); dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA); dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA); dev->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
-    dev->SetVertexDeclaration(decl); stream.bind(0); dev->SetVertexShader(vs); dev->SetPixelShader(ps); dev->SetTexture(0, atlas); dev->SetTexture(1, sheet); letters::bind(2, letters::signs);
-    for (int i = 0; i < 2; i++)
+    dev->SetVertexDeclaration(decl); stream.bind(0); dev->SetVertexShader(vs); dev->SetPixelShader(ps); dev->SetTexture(0, atlas); dev->SetTexture(1, sheet); letters::bind(2, letters::signs); dev->SetTexture(3, covers);
+    for (int i = 0; i < 4; i++)
     {
+        if (i == 2) continue;
         dev->SetSamplerState(i, D3DSAMP_MINFILTER, D3DTEXF_LINEAR); dev->SetSamplerState(i, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR); dev->SetSamplerState(i, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
         dev->SetSamplerState(i, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP); dev->SetSamplerState(i, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
     }
@@ -469,6 +596,6 @@ static void draw(const Frame&)                                                  
     }
 #endif
     dev->DrawPrimitive(D3DPT_QUADLIST, 0, drawn / 4);
-    dev->SetRenderState(D3DRS_HALFPIXELOFFSET, FALSE); dev->SetTexture(0, NULL); dev->SetTexture(1, NULL); dev->SetTexture(2, NULL); dev->SetStreamSource(0, NULL, 0, 0); dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    dev->SetRenderState(D3DRS_HALFPIXELOFFSET, FALSE); dev->SetTexture(0, NULL); dev->SetTexture(1, NULL); dev->SetTexture(2, NULL); dev->SetTexture(3, NULL); dev->SetStreamSource(0, NULL, 0, 0); dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
 }
 }

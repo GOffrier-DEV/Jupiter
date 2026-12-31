@@ -1,0 +1,5 @@
+# Builds the Navidrome plugin: build\pack\Navidrome\build\Navidrome. BearSSL is fetched and built once, together with the Discord module's. Usage: .\build.ps1 [-Console <address>] [-Folder <Jupiter's folder there>]
+param([string]$Console, [string]$Folder = 'E:\Homebrew\Jupiter')
+$ErrorActionPreference = 'Stop'; $here = $PSScriptRoot; $repo = (Resolve-Path "$here\..\..").Path; $work = "$repo\xbox\build\presence"; if (-not (Test-Path "$work\bear.lib")) { & "$repo\presence\build.ps1" }
+$src = "$here\build\pack\Navidrome"; New-Item -ItemType Directory -Force $src | Out-Null; Copy-Item "$here\*.cpp", "$here\*.h", "$here\LICENSE.txt" $src -Force; Copy-Item "$repo\presence\roots.inl", "$work\bearssl\inc\*.h" $src -Force; (Get-Content "$src\net.h" -Raw).Replace('../../presence/roots.inl', 'roots.inl') | Set-Content "$src\net.h" -Encoding ascii
+$more = @{}; if ($Console) { $more = @{ Console = $Console; Folder = $Folder } }; & "$repo\sdk\build-plugin.ps1" $src -Libs "xnet.lib,$work\bear.lib" -Define 'inline=__inline,BR_64=0,_CRT_SECURE_NO_WARNINGS' @more

@@ -219,7 +219,7 @@ void __cdecl main()
 #ifdef TEST_FILM_MEMORY
     film_test::start();
 #endif
-    film_trial::start(); moment("main"); settings::load(); moment("settings"); createDevice(); moment("device"); loadAssets(assets);
+    film_trial::start(); moment("main"); settings::load(); moment("settings"); presence::first(); createDevice(); moment("device"); loadAssets(assets);
     { char s[96]; sprintf_s(s, "assets on the GPU: %.2f MB, %u ships\n", assets.bytes / 1048576.0f, assets.ships); OutputDebugStringA(s); }
 #define LOAD(m) { const DWORD t = GetTickCount(); moment("> " #m); m::load(); char s[64]; sprintf_s(s, "load " #m " %u ms\n", GetTickCount() - t); OutputDebugStringA(s); }
     LOAD(ships); LOAD(planets); LOAD(sky); LOAD(debris); LOAD(fx); LOAD(events); LOAD(post);
@@ -246,7 +246,7 @@ void __cdecl main()
         WORD b = 0; SHORT lx = 0, ly = 0; BYTE lt = 0, rt = 0;
         for (DWORD i = 0; i < XUSER_MAX_COUNT; i++) { XINPUT_STATE s; if (XInputGetState(i, &s) != ERROR_SUCCESS) continue; b |= s.Gamepad.wButtons; if (abs(s.Gamepad.sThumbLX) > abs(lx)) lx = s.Gamepad.sThumbLX; if (abs(s.Gamepad.sThumbLY) > abs(ly)) ly = s.Gamepad.sThumbLY; lt = max(lt, s.Gamepad.bLeftTrigger); rt = max(rt, s.Gamepad.bRightTrigger); }
         bool snap = false;
-#ifdef TEST_PAD                                                                         // a scripted pad, one key every 20 frames after 2 s: U D < > A B X Y, L R = shoulders, H = hold A for a second, W = wait a second, S = save the picture, Z V = triggers, J = hold down for 3 s, Q = A and straight on to the next key, G = hold A briefly and save the picture meanwhile
+#ifdef TEST_PAD                                                                         // a scripted pad, one key every 20 frames after 2 s: U D < > A B X Y, L R = shoulders, M = start, H = hold A for a second, W = wait a second, S = save the picture, Z V = triggers, J = hold down for 3 s, Q = A and straight on to the next key, G = hold A briefly and save the picture meanwhile
 #define QUOTE2(x) #x
 #ifndef TEST_STEP                                                                       // frames between keys, and before the first one
 #define TEST_STEP 20
@@ -254,7 +254,7 @@ void __cdecl main()
 #endif
 #define QUOTE(x) QUOTE2(x)
         { static const char script[] = QUOTE(TEST_PAD); static UINT at = 0, n = 0; static char page; static int hold = TEST_WAIT; if (--hold <= 0 && at < sizeof script - 1) { const char k = script[at++]; n = k == 'H' ? 3 * TEST_STEP : k == 'G' ? 28 : k == 'J' ? 180 : min(4, TEST_STEP - 1); hold = k == 'W' ? 3 * TEST_STEP : k == 'H' ? 4 * TEST_STEP : k == 'G' ? 40 : k == 'J' ? 200 : k == 'Q' ? 5 : TEST_STEP; page = k; snap = k == 'S'; static WORD key;
-            key = k == 'U' ? XINPUT_GAMEPAD_DPAD_UP : k == 'D' || k == 'J' ? XINPUT_GAMEPAD_DPAD_DOWN : k == '<' ? XINPUT_GAMEPAD_DPAD_LEFT : k == '>' ? XINPUT_GAMEPAD_DPAD_RIGHT : k == 'A' || k == 'H' || k == 'Q' || k == 'G' ? XINPUT_GAMEPAD_A : k == 'B' ? XINPUT_GAMEPAD_B : k == 'X' ? XINPUT_GAMEPAD_X : k == 'Y' ? XINPUT_GAMEPAD_Y : k == 'L' ? XINPUT_GAMEPAD_LEFT_SHOULDER : k == 'R' ? XINPUT_GAMEPAD_RIGHT_SHOULDER : 0; scripted = key; if (at == sizeof script - 1) OutputDebugStringA("PAD script done\n"); } if (page == 'G' && hold == 14) snap = true; if (n) { n--; b |= scripted; if (page == 'Z') lt = 255; if (page == 'V') rt = 255; } }
+            key = k == 'U' ? XINPUT_GAMEPAD_DPAD_UP : k == 'D' || k == 'J' ? XINPUT_GAMEPAD_DPAD_DOWN : k == '<' ? XINPUT_GAMEPAD_DPAD_LEFT : k == '>' ? XINPUT_GAMEPAD_DPAD_RIGHT : k == 'A' || k == 'H' || k == 'Q' || k == 'G' ? XINPUT_GAMEPAD_A : k == 'B' ? XINPUT_GAMEPAD_B : k == 'X' ? XINPUT_GAMEPAD_X : k == 'Y' ? XINPUT_GAMEPAD_Y : k == 'L' ? XINPUT_GAMEPAD_LEFT_SHOULDER : k == 'R' ? XINPUT_GAMEPAD_RIGHT_SHOULDER : k == 'M' ? XINPUT_GAMEPAD_START : 0; scripted = key; if (at == sizeof script - 1) OutputDebugStringA("PAD script done\n"); } if (page == 'G' && hold == 14) snap = true; if (n) { n--; b |= scripted; if (page == 'Z') lt = 255; if (page == 'V') rt = 255; } }
 #endif
         b = shell::pad(b); if (shell::systemUi) lx = ly = lt = rt = 0; WORD hit = b & ~was; was = b; bool full = media::fullscreen();
 #ifdef TEST_FILM_MEMORY
